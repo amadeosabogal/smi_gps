@@ -438,13 +438,21 @@ export const AdminPage: React.FC = () => {
     loadLive();
     loadHeavy();
 
-    // Sincronización de respaldo: estado en vivo cada 3 s (liviano) y listados completos cada 30 s
+    // Sincronización de respaldo (los cambios llegan al instante por el socket): estado en vivo cada 15 s y listados
+    // completos cada 30 s. Con la pestaña oculta no se consulta; al volver a ella se actualiza enseguida.
+    const aLaVista = () => document.visibilityState === 'visible';
     const syncInterval = setInterval(() => {
-      loadLive();
-    }, 3000);
+      if (aLaVista()) loadLive();
+    }, 15_000);
     const heavyInterval = setInterval(() => {
-      refreshLists();
+      if (aLaVista()) refreshLists();
     }, 30000);
+    const alVolver = () => {
+      if (!aLaVista()) return;
+      loadLive();
+      refreshLists();
+    };
+    document.addEventListener('visibilitychange', alVolver);
 
     const onConnect = () => {
       console.log('Socket conectado al panel admin');
@@ -569,6 +577,7 @@ export const AdminPage: React.FC = () => {
     return () => {
       clearInterval(syncInterval);
       clearInterval(heavyInterval);
+      document.removeEventListener('visibilitychange', alVolver);
       if (heavyTimer.current) clearTimeout(heavyTimer.current);
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);

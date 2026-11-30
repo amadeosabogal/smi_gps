@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api, auth } from '../services/api';
 import { socket, connectSocket, disconnectSocket } from '../services/socket';
+import { useVisible } from '../services/useVisible';
 import { geolocationService, type CoordsData } from '../services/geolocation';
 import type { Usuario, EstacionTrabajo, TipoVerificacion, EstadoDiaHoy } from '../types';
 import { ShieldCheck, AlertTriangle, Compass, RefreshCw, ScanFace } from 'lucide-react';
@@ -46,6 +47,8 @@ export const WorkerPage: React.FC = () => {
   // Shift & tracking state
   const [isActiveShift, setIsActiveShift] = useState<boolean>(false);
   const [shiftSeconds, setShiftSeconds] = useState<number>(0);
+  const inicioTurnoRef = useRef<number>(0); // hora de entrada (reloj del celular): de ella sale el cronómetro
+  const visible = useVisible(); // con la app fuera de la vista se detienen cronómetros y conexión en vivo
 
   // Modal de Cámara de Evidencia Obligatoria
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
@@ -121,7 +124,10 @@ export const WorkerPage: React.FC = () => {
   // Reintento automático cada 5 s, y al recuperar internet o al volver a la app
   useEffect(() => {
     if (!cargaError) return;
-    const t = setTimeout(() => loadData(), 5000);
+    // En segundo plano no se insiste: se reintenta al volver a la app
+    const t = setTimeout(() => {
+      if (document.visibilityState === 'visible') loadData();
+    }, 5000);
     const reintentar = () => {
       if (document.visibilityState === 'visible') loadData();
     };
@@ -173,6 +179,7 @@ export const WorkerPage: React.FC = () => {
         if (workerInfo.hora_ingreso) {
           const checkInDate = new Date(workerInfo.hora_ingreso).getTime();
           const now = Date.now();
+          inicioTurnoRef.current = checkInDate;
           setShiftSeconds(Math.max(0, Math.floor((now - checkInDate) / 1000)));
         }
 
@@ -290,10 +297,10 @@ export const WorkerPage: React.FC = () => {
     estadoNativo.permisos.ubicacionActivada &&
     (!estadoNativo.permisos.segundoPlano || !estadoNativo.permisos.ubicacionPrecisa);
   useEffect(() => {
-    if (!ubicacionApagada && !permisoIncompleto) return;
+    if (!visible || (!ubicacionApagada && !permisoIncompleto)) return;
     const id = setInterval(() => nativeTracker.estado().then(setEstadoNativo).catch(() => {}), 3_000);
     return () => clearInterval(id);
-  }, [ubicacionApagada, permisoIncompleto]);
+  }, [visible, ubicacionApagada, permisoIncompleto]);
   // Cada cambio (se quitó o se restableció) se anota en el teléfono y se informa a la oficina
   useEffect(() => {
     if (esAppNativa && isActiveShift) nativeTracker.revisarPermisos().catch(() => {});
@@ -307,21 +314,32 @@ export const WorkerPage: React.FC = () => {
 
   // Reloj del almuerzo
   useEffect(() => {
-    if (!almuerzo?.enAlmuerzo) return;
+    if (!visible || !almuerzo?.enAlmuerzo) return;
+    setTickAlmuerzo((n) => n + 1); // al volver a la app se actualiza enseguida
     const t = setInterval(() => setTickAlmuerzo((n) => n + 1), 1000);
     return () => clearInterval(t);
-  }, [almuerzo?.enAlmuerzo]);
+  }, [visible, almuerzo?.enAlmuerzo]);
 
-  // Shift timer
+  // Cronómetro del turno: se calcula desde la hora de entrada, así no se atrasa tras estar en segundo plano
   useEffect(() => {
-    let interval: any = null;
-    if (isActiveShift) {
-      interval = setInterval(() => {
-        setShiftSeconds((prev) => prev + 1);
-      }, 1000);
-    }
+    if (!visible || !isActiveShift) return;
+    const actualizar = () => {
+      if (inicioTurnoRef.current) setShiftSeconds(Math.max(0, Math.floor((Date.now() - inicioTurnoRef.current) / 1000)));
+    };
+    actualizar();
+    const interval = setInterval(actualizar, 1000);
     return () => clearInterval(interval);
-  }, [isActiveShift]);
+  }, [visible, isActiveShift]);
+
+  // App instalada, en turno y fuera de la vista: se corta la conexión en vivo (gasta batería). Las alertas siguen llegando
+  // como notificación, porque las trae el rastreo nativo con cada envío de ubicación.
+  const pausarConexion =
+    esAppNativa && !visible && isActiveShift && !turnoEnOtroDispositivo && Boolean(estadoNativo?.activo) && !errorNativo;
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    if (pausarConexion) disconnectSocket();
+    else connectSocket();
+  }, [pausarConexion, isAuthenticated]);
 
   const formatTime = (totalSeconds: number) => {
     const hours = Math.floor(totalSeconds / 3600);
@@ -812,6 +830,7 @@ export const WorkerPage: React.FC = () => {
 
       setIsCameraOpen(false);
       setIsActiveShift(true);
+      inicioTurnoRef.current = Date.now();
       setShiftSeconds(0);
 
       if (res.geocerca) {

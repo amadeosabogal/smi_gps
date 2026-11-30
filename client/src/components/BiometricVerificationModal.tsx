@@ -78,11 +78,11 @@ const CORRECCION_ESTABLE_MS = 500;
 // Tras un bloqueo por intentos fallidos, durante este tiempo se puede pedir autorización a la oficina
 const VENTANA_AUTORIZACION_MS = 15 * 60 * 1000;
 
-// Intentos fallidos de la prueba de vida: tras 3 en 10 minutos se bloquea 2 minutos y los intentos quedan en la auditoría
+// Intentos fallidos de la prueba de vida: tras 3 en 10 minutos se bloquea 30 segundos y los intentos quedan en la auditoría
 const CLAVE_FALLOS = 'smi_liveness_fallos';
 const MAX_FALLOS = 3;
 const VENTANA_FALLOS_MS = 10 * 60 * 1000;
-const BLOQUEO_MS = 2 * 60 * 1000;
+const BLOQUEO_MS = 30 * 1000;
 
 const leerFallos = (): number[] => {
   try {
@@ -134,6 +134,12 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
   const [falloDiag, setFalloDiag] = useState<DiagnosticoRetos | null>(null);
   const [pidiendo, setPidiendo] = useState<boolean>(false);
   const [errorAutorizacion, setErrorAutorizacion] = useState<string | null>(null);
+  // La cámara se apaga tras un intento fallido y durante la espera (gasta batería); vuelve a encenderse al reintentar
+  const [camaraApagada, setCamaraApagada] = useState<boolean>(false);
+  // Cámara encendida solo para la foto que se envía a la oficina (sin correr la prueba de vida)
+  const [fotoOficina, setFotoOficina] = useState<boolean>(false);
+  // Cada encendido o apagado invalida las aperturas de cámara que sigan en curso
+  const aperturaRef = useRef(0);
 
   // Para el diagnóstico de cada fallo: lecturas por segundo, último estado de la prueba y datos del teléfono
   const fpsRef = useRef<number>(0);
@@ -150,6 +156,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
 
   // Detener hardware de la cámara
   const stopCamera = useCallback(() => {
+    aperturaRef.current += 1;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -157,7 +164,14 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    setCameraReady(false);
   }, []);
+
+  const apagarCamara = useCallback(() => {
+    stopCamera();
+    setFotoOficina(false);
+    setCamaraApagada(true);
+  }, [stopCamera]);
 
   // Reinicia la prueba con una secuencia NUEVA de movimientos
   const nuevaPrueba = useCallback(() => {
@@ -171,24 +185,10 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
     ultimoDiagRef.current = null;
   }, []);
 
-  // Reanudar cámara en vivo (descongelar) de forma instantánea
-  const resumeCamera = useCallback(() => {
-    setCapturedPhoto(null);
-    setStep('ready');
-    setErrorMessage(null);
-    nuevaPrueba();
-    if (videoRef.current) {
-      videoRef.current.play().catch(() => {});
-    }
-  }, [nuevaPrueba]);
-
-  // Iniciar cámara frontal
-  const startCamera = useCallback(async () => {
-    setCameraReady(false);
-    setCapturedPhoto(null);
-    nuevaPrueba();
-    setStep('ready');
-    setStatusMessage('Iniciando cámara frontal…');
+  // Encender la cámara frontal (si ya está encendida, solo reanuda la imagen)
+  const abrirCamara = useCallback(async () => {
+    const apertura = ++aperturaRef.current;
+    setCamaraApagada(false);
     setErrorMessage(null);
 
     // Si el stream ya existe y sigue activo, simplemente reactivar
@@ -201,6 +201,9 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
         // Fallback a reinicio normal
       }
     }
+
+    setCameraReady(false);
+    setStatusMessage('Iniciando cámara frontal…');
 
     try {
       // Iniciar cámara y cargar modelos en paralelo para máxima velocidad
@@ -220,6 +223,12 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
         faceRecognitionService.loadModels(),
       ]);
 
+      // Mientras se abría, la ventana se cerró o se pidió apagarla: no dejar la cámara encendida
+      if (apertura !== aperturaRef.current) {
+        mediaStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
       streamRef.current = mediaStream;
       if (videoRef.current) {
         videoRef.current.srcObject = mediaStream;
@@ -229,6 +238,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
         };
       }
     } catch (err: any) {
+      if (apertura !== aperturaRef.current) return;
       console.error('Error al iniciar cámara:', err);
       setErrorMessage(
         err?.name === 'NotAllowedError'
@@ -239,19 +249,38 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
       );
       setStatusMessage('Error de cámara');
     }
-  }, [nuevaPrueba]);
+  }, []);
+
+  // Empezar una prueba nueva con la cámara encendida
+  const startCamera = useCallback(async () => {
+    setCapturedPhoto(null);
+    setFotoOficina(false);
+    nuevaPrueba();
+    setStep('ready');
+    await abrirCamara();
+  }, [nuevaPrueba, abrirCamara]);
 
   useEffect(() => {
     if (isOpen) {
       setGuiaAbierta(!guiaVista());
-      startCamera();
-      // Si hay un bloqueo vigente por demasiados intentos, se respeta
+      // Si hay un bloqueo vigente por demasiados intentos, se respeta (con la cámara apagada)
+      let hasta = 0;
       try {
-        const hasta = Number(sessionStorage.getItem(CLAVE_FALLOS + '_hasta') || 0);
-        setAhoraTick(Date.now());
-        setBloqueadoHasta(hasta > Date.now() ? hasta : 0);
+        hasta = Number(sessionStorage.getItem(CLAVE_FALLOS + '_hasta') || 0);
       } catch {
-        setBloqueadoHasta(0);
+        /* almacenamiento no disponible */
+      }
+      const vigente = hasta > Date.now();
+      setAhoraTick(Date.now());
+      setBloqueadoHasta(vigente ? hasta : 0);
+      if (vigente) {
+        setCapturedPhoto(null);
+        setErrorMessage(null);
+        nuevaPrueba();
+        setStep('ready');
+        apagarCamara();
+      } else {
+        startCamera();
       }
     } else {
       stopCamera();
@@ -260,7 +289,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
     return () => {
       stopCamera();
     };
-  }, [isOpen, startCamera, stopCamera]);
+  }, [isOpen, startCamera, stopCamera, apagarCamara, nuevaPrueba]);
 
   // Cuenta regresiva del bloqueo
   useEffect(() => {
@@ -337,6 +366,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
       setAhoraTick(Date.now());
       setBloqueadoHasta(hasta);
     }
+    apagarCamara(); // la foto del intento ya se tomó
   };
 
   // Botón Principal: Disparar captura y validar inmediatamente sin pantalla negra
@@ -367,6 +397,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
       if (!detection) {
         setStep('no_face');
         setStatusMessage('No se detectó un rostro claro. Intente de nuevo.');
+        apagarCamara();
         return;
       }
 
@@ -380,7 +411,6 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
           registrarFallo('continuidad', ultimoDiagRef.current, dist);
           setFallo('continuidad');
           setStep('ready');
-          video.play().catch(() => {});
           return;
         }
       }
@@ -390,6 +420,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
       if (!snapshot) {
         setErrorMessage('No se pudo generar la evidencia fotográfica.');
         setStep('no_face');
+        apagarCamara();
         return;
       }
       setCapturedPhoto(snapshot);
@@ -434,13 +465,14 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
         // El servidor ya registró el intento en la auditoría de fraude
         setStep('fraud_mismatch');
         setStatusMessage(`El rostro NO coincide con ${worker.nombre} (${result.similarity}% coincidencia)`);
-        stopCamera();
+        apagarCamara();
       }
     } catch (err: any) {
       console.error('Error al procesar biometría:', err);
       setErrorMessage(err.message || 'Ocurrió un error durante la verificación.');
       setStep('no_face');
       setStatusMessage('Ocurrió un error. Intente de nuevo.');
+      apagarCamara();
     }
   };
 
@@ -453,7 +485,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
   // Prueba de vida con RETOS ALEATORIOS: se pide una secuencia de movimientos distinta cada vez (girar la cabeza,
   // sonreír, abrir la boca, parpadear dos veces). Un video grabado no sabe qué se va a pedir.
   useEffect(() => {
-    if (!isOpen || guiaAbierta || pidiendo || !cameraReady || step !== 'ready' || fallo || blinkModuleState !== 'ready' || bloqueadoHasta > Date.now()) return;
+    if (!isOpen || guiaAbierta || pidiendo || fotoOficina || !cameraReady || step !== 'ready' || fallo || blinkModuleState !== 'ready' || bloqueadoHasta > Date.now()) return;
 
     let cancelled = false;
     const ejecutor = new EjecutorRetos(secuencia);
@@ -549,7 +581,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
     return () => {
       cancelled = true;
     };
-  }, [isOpen, guiaAbierta, pidiendo, cameraReady, step, fallo, blinkModuleState, secuencia, bloqueadoHasta]);
+  }, [isOpen, guiaAbierta, pidiendo, fotoOficina, cameraReady, step, fallo, blinkModuleState, secuencia, bloqueadoHasta]);
 
   const abrirGuia = () => setGuiaAbierta(true);
   const cerrarGuia = () => {
@@ -564,8 +596,16 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
 
   // Tras fallar varias veces (o si la verificación no carga), se pide a la oficina que autorice la marcación
   const pedirAutorizacion = async () => {
+    if (pidiendo || !onPedirAutorizacion) return;
+    // Con la cámara apagada, el primer toque la enciende para que el trabajador se vea antes de la foto
+    if (camaraApagada) {
+      setErrorAutorizacion(null);
+      setFotoOficina(true);
+      abrirCamara();
+      return;
+    }
     const video = videoRef.current;
-    if (!video || !cameraReady || pidiendo || !onPedirAutorizacion) return;
+    if (!video || !cameraReady) return;
     setPidiendo(true);
     setErrorAutorizacion(null);
     try {
@@ -601,7 +641,9 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
     autorizacionDisponible && Boolean(onPedirAutorizacion) && (bloqueado || huboBloqueo || blinkModuleState === 'error');
 
   const instruccion = (() => {
+    if (fotoOficina) return 'Mire de frente a la cámara y toque «Tomar foto y enviar».';
     if (bloqueado) return `Demasiados intentos fallidos. Espere ${segBloqueo} s para volver a intentar.`;
+    if (camaraApagada && !fallo) return 'La cámara está apagada. Toque «Reintentar con otra secuencia» para continuar.';
     if (blinkModuleState === 'loading') return 'Preparando la verificación de vida. La primera vez puede tardar un poco.';
     if (blinkModuleState === 'error') return 'No se pudo cargar la verificación de vida. Recargue la página e intente de nuevo.';
     if (fallo) return mensajeFallo(fallo, falloDiag);
@@ -638,7 +680,8 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
   const porcentajeTiempo = retoEstado && retoActivo ? Math.max(0, Math.min(100, (retoEstado.restanteMs / 4500) * 100)) : 0;
   // Carita que acompaña la indicación: el gesto pedido, el que no salió, o la posición de frente
   const gestoGuia = fallo ? (falloDiag?.etapa === 'gesto' && falloDiag.gesto ? falloDiag.gesto : 'inicio') : retoActivo ?? 'inicio';
-  const mostrarCara = step === 'ready' && cameraReady && !errorMessage && !bloqueado && blinkModuleState === 'ready';
+  const mostrarCara =
+    step === 'ready' && (cameraReady || Boolean(fallo)) && !fotoOficina && !errorMessage && !bloqueado && blinkModuleState === 'ready';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-3 sm:p-4">
@@ -671,9 +714,15 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
           {capturedPhoto && <img src={capturedPhoto} alt="Rostro capturado" className="absolute inset-0 h-full w-full object-cover" />}
 
           {/* Guía de encuadre */}
-          {step === 'ready' && (
+          {step === 'ready' && !camaraApagada && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <div className={`h-[78%] w-[52%] border-2 ${cameraReady ? 'border-white/90' : 'border-dashed border-white/50'}`} />
+            </div>
+          )}
+
+          {camaraApagada && !capturedPhoto && (
+            <div className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-white/80">
+              Cámara apagada para ahorrar batería
             </div>
           )}
 
@@ -739,7 +788,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
                   <RefreshCw className="h-4 w-4 animate-spin" />
                   {statusMessage}
                 </span>
-              ) : step === 'ready' && cameraReady ? (
+              ) : step === 'ready' && (cameraReady || camaraApagada) ? (
                 errorMessage || instruccion
               ) : (
                 errorMessage || statusMessage
@@ -756,26 +805,33 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
 
           {step === 'ready' && puedePedirAutorizacion && (
             <div className="space-y-2">
-              <button type="button" onClick={pedirAutorizacion} disabled={pidiendo || !cameraReady} className="btn-secondary w-full py-3">
+              <button
+                type="button"
+                onClick={pedirAutorizacion}
+                disabled={pidiendo || (!cameraReady && !camaraApagada)}
+                className="btn-secondary w-full py-3"
+              >
                 {pidiendo ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                {pidiendo ? 'Enviando solicitud…' : 'Pedir autorización a la oficina'}
+                {pidiendo ? 'Enviando solicitud…' : fotoOficina ? 'Tomar foto y enviar' : 'Pedir autorización a la oficina'}
               </button>
               <p className="text-center text-xs text-slate-600">
-                Mire de frente a la cámara al tocar el botón: la oficina verá esa foto y decidirá.
+                {camaraApagada
+                  ? 'Se encenderá la cámara para tomar su foto.'
+                  : 'Mire de frente a la cámara al tocar el botón: la oficina verá esa foto y decidirá.'}
               </p>
               {errorAutorizacion && <p className="text-center text-sm text-red-800">{errorAutorizacion}</p>}
             </div>
           )}
 
-          {step === 'ready' && (fallo || bloqueado) && (
-            <button type="button" onClick={resumeCamera} disabled={bloqueado} className="btn-primary w-full disabled:opacity-50">
+          {step === 'ready' && (fallo || bloqueado || camaraApagada || fotoOficina || errorMessage) && (
+            <button type="button" onClick={startCamera} disabled={bloqueado} className="btn-primary w-full disabled:opacity-50">
               <RotateCcw className="h-4 w-4" />
               {bloqueado ? `Espere ${segBloqueo} s` : 'Reintentar con otra secuencia'}
             </button>
           )}
 
           {step === 'no_face' && (
-            <button type="button" onClick={resumeCamera} className="btn-primary w-full">
+            <button type="button" onClick={startCamera} className="btn-primary w-full">
               <RotateCcw className="h-4 w-4" />
               Volver a intentar
             </button>
@@ -798,7 +854,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
           <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-sm text-slate-600">
             <span className="flex items-center gap-2">
               <span className={`h-2 w-2 ${cameraReady ? 'bg-green-600' : 'bg-slate-400'}`} />
-              {cameraReady ? 'Cámara lista' : 'Preparando'}
+              {cameraReady ? 'Cámara lista' : camaraApagada ? 'Cámara apagada' : 'Preparando'}
             </span>
             <span className="tabular-nums">{similarityScore > 0 ? `Similitud: ${similarityScore}%` : 'Verificación 1:1'}</span>
           </div>
