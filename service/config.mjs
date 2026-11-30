@@ -45,6 +45,8 @@ export const config = {
   faceMatchThreshold: Number(env.FACE_MATCH_THRESHOLD || 0.58),
   // Intentos de login FALLIDOS por IP en 10 min. Alto a propósito: toda una planta suele salir por la misma IP.
   loginIpMax: Number(env.LOGIN_IP_MAX || 60),
+  // true = permite que los trabajadores usen la web desde el navegador. Por defecto solo pueden usar la aplicación.
+  trabajadorWeb: env.TRABAJADOR_WEB === 'true',
   // Notificaciones push (se generan con: npm run vapid). Sin ellas, las alertas quedan desactivadas.
   vapidPublicKey: env.VAPID_PUBLIC_KEY || '',
   vapidPrivateKey: env.VAPID_PRIVATE_KEY || '',

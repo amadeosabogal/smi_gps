@@ -538,6 +538,18 @@ async function bloqueoAceptacion(usuarioId) {
   };
 }
 
+// Los trabajadores usan solo la aplicación instalada. Un navegador envía en "Origin" la dirección de la web; la app
+// envía https://localhost (Android) o capacitor://localhost (iPhone), y el rastreo nativo no envía "Origin".
+// Frena el uso normal desde el navegador (incluida una web guardada en el celular); no es una barrera contra quien
+// fabrique sus propias peticiones.
+const ORIGENES_APP = new Set(['https://localhost', 'capacitor://localhost']);
+const trabajadorDesdeNavegador = (req) =>
+  !config.trabajadorWeb && Boolean(req.headers.origin) && !ORIGENES_APP.has(req.headers.origin);
+const SOLO_APP = {
+  error: 'Los trabajadores marcan desde la aplicación del celular, no desde la web. Pida a la oficina el enlace de instalación.',
+  codigo: 'SOLO_APP',
+};
+
 function requireAuth(roles, opts = {}) {
   // Las rutas de trabajador (roles = ROLES_WORKER) también se bloquean en un día no laborable
   const esRutaDeTrabajador = Boolean(roles && roles.includes('trabajador'));
@@ -552,6 +564,7 @@ function requireAuth(roles, opts = {}) {
       return res.status(403).json({ error: 'No tienes permiso para esta acción.' });
     }
     req.user = { id: payload.sub, rol: payload.rol };
+    if (payload.rol === 'trabajador' && trabajadorDesdeNavegador(req)) return res.status(403).json(SOLO_APP);
     if (esRutaDeTrabajador) {
       try {
         if (!(await usuarioSigueActivo(payload.sub))) {
@@ -721,6 +734,7 @@ app.get('/api/public/workers', async (req, res) => {
 
 app.post('/api/auth/login', async (req, res) => {
   try {
+    if (trabajadorDesdeNavegador(req)) return res.status(403).json(SOLO_APP);
     const { usuarioId, dni, pin } = req.body || {};
     const id = Number.parseInt(usuarioId, 10);
     const documento = normalizarDni(dni);

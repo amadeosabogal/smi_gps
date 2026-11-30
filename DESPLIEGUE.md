@@ -234,6 +234,11 @@ Antes de la primera entrada aparece un **asistente**: el trabajador toca **Activ
 - También se puede tocar el círculo de un paso en la pantalla inicial. Al terminar dice "Listo" y continúa con la entrada.
 - Los dibujos son orientativos: cada marca y versión de Android muestra las ventanas algo distinto. **Probar en celulares reales.**
 
+### Trabajadores: solo la aplicación (la web queda para administradores)
+- En el navegador, `/` y `/trabajador` muestran "Marque desde la aplicación" con el enlace de descarga; `/admin` no cambia.
+- El servidor rechaza (`403 SOLO_APP`) el ingreso y las acciones de trabajadores que lleguen desde un navegador, también desde una web ya guardada en el celular. La app (incluida la 1.0.7) y el rastreo nativo no se ven afectados. `TRABAJADOR_WEB=true` en `service/.env` vuelve a permitirlo.
+- **Antes de desplegar:** quien hoy marque desde el navegador (por ejemplo, con iPhone) se queda sin forma de marcar hasta instalar la app. La app de iPhone todavía no está publicada.
+
 ### Permiso "todo el tiempo" quitado durante el turno (app 1.0.8, Android y iPhone)
 Si durante un turno el teléfono deja de permitir la ubicación **"todo el tiempo"** (iPhone: **"Siempre"**) o la ubicación **precisa**, por ejemplo al elegir "solo mientras se usa la app":
 - La app muestra una pantalla que bloquea, con **Cambiar permiso**, **Abrir ajustes** y **Registrar salida** (la salida sí se puede marcar). Se cierra sola al corregirlo.

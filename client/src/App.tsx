@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { WorkerPage } from './pages/WorkerPage';
+import { SoloApp } from './pages/SoloApp';
 // La consola de administración (mapas, recorrido, gráficos) pesa mucho y los trabajadores no la usan: se descarga solo en /admin
 const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
 import { UpdatePrompt } from './components/UpdatePrompt';
@@ -15,9 +16,9 @@ export function App() {
       {/* En la app instalada el aviso equivalente consulta la última versión publicada (APK o tienda de Apple) */}
       {esAppNativa && <AppUpdateNotice />}
       <Routes>
-        {/* Ruta principal: Aplicación Móvil del Trabajador (PWA / Reloj Marcador) */}
-        <Route path="/" element={<WorkerPage />} />
-        <Route path="/trabajador" element={<WorkerPage />} />
+        {/* Pantalla del trabajador: solo en la aplicación instalada. En el navegador se pide instalarla. */}
+        <Route path="/" element={esAppNativa ? <WorkerPage /> : <SoloApp />} />
+        <Route path="/trabajador" element={esAppNativa ? <WorkerPage /> : <SoloApp />} />
 
         {/* Ruta administrativa: Consola de Supervisión & Mapa en Tiempo Real */}
         <Route
