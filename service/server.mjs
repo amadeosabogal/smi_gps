@@ -549,6 +549,20 @@ const SOLO_APP = {
   error: 'Los trabajadores marcan desde la aplicación del celular, no desde la web. Pida a la oficina el enlace de instalación.',
   codigo: 'SOLO_APP',
 };
+// Apps Android anteriores a la mínima exigida para ingresar (version.json: ingresoMinVersionCode). Desde la 1.0.9 la app
+// envía su versión en X-App-Version; las anteriores no envían nada. Quien está en turno puede terminarlo con la app vieja.
+// El rastreo nativo no se ve afectado: sus envíos no traen Origin.
+const ORIGEN_ANDROID = 'https://localhost';
+const ACTUALIZAR_APP = {
+  error: 'Debe actualizar la aplicación para ingresar. Toque «Descargar» en el aviso de arriba, instale la nueva versión sin desinstalar la anterior y vuelva a abrirla.',
+  codigo: 'ACTUALIZAR_APP',
+};
+async function bloqueoAppAntigua(req, usuarioId) {
+  if (req.headers.origin !== ORIGEN_ANDROID) return null;
+  const minima = ingresoMinimoAndroid();
+  if (!minima || (Number.parseInt(req.headers['x-app-version'], 10) || 0) >= minima) return null;
+  return (await turnoActivoDe(await getPool(), usuarioId)) ? null : ACTUALIZAR_APP;
+}
 
 function requireAuth(roles, opts = {}) {
   // Las rutas de trabajador (roles = ROLES_WORKER) también se bloquean en un día no laborable
@@ -565,6 +579,14 @@ function requireAuth(roles, opts = {}) {
     }
     req.user = { id: payload.sub, rol: payload.rol };
     if (payload.rol === 'trabajador' && trabajadorDesdeNavegador(req)) return res.status(403).json(SOLO_APP);
+    if (payload.rol === 'trabajador') {
+      try {
+        const bloqueo = await bloqueoAppAntigua(req, payload.sub);
+        if (bloqueo) return res.status(403).json(bloqueo);
+      } catch (err) {
+        console.error('No se pudo comprobar la versión de la app (se deja pasar):', err.message);
+      }
+    }
     if (esRutaDeTrabajador) {
       try {
         if (!(await usuarioSigueActivo(payload.sub))) {
@@ -685,7 +707,7 @@ app.get('/api/health', (req, res) => {
 
 // Última versión de las apps (Android e iPhone). Se lee de version.json (junto al APK), así publicar una
 // versión nueva no requiere reiniciar el servidor. Es público: solo contiene el número de versión y el enlace.
-let versionAppCache = null; // { t, data }
+let versionAppCache = null; // { t, data, ingresoMinimo }
 function validarVersion(j, enlaceValido) {
   const url = typeof j?.url === 'string' ? j.url.trim() : '';
   if (!Number.isInteger(j?.versionCode) || j.versionCode <= 0 || !enlaceValido.test(url) || url.length > 300) return null;
@@ -701,17 +723,27 @@ function validarVersion(j, enlaceValido) {
 function leerVersionesApp() {
   if (versionAppCache && Date.now() - versionAppCache.t < 30_000) return versionAppCache.data;
   let data = { android: null, ios: null };
+  let ingresoMinimo = 0;
   try {
     const j = JSON.parse(fs.readFileSync(config.androidVersionFile, 'utf8'));
     data = {
       android: validarVersion(j, /^https?:\/\//),
       ios: validarVersion(j.ios, /^https:\/\//), // App Store o TestFlight
     };
+    // Nunca por encima de la versión publicada: si no, nadie podría ingresar ni siquiera actualizando
+    if (data.android && Number.isInteger(j.ingresoMinVersionCode) && j.ingresoMinVersionCode > 0) {
+      ingresoMinimo = Math.min(j.ingresoMinVersionCode, data.android.versionCode);
+    }
   } catch {
     /* sin archivo o con formato inválido: no se avisa de nada */
   }
-  versionAppCache = { t: Date.now(), data };
+  versionAppCache = { t: Date.now(), data, ingresoMinimo };
   return data;
+}
+/** versionCode mínimo de Android para que un trabajador ingrese (0 = no se exige). */
+function ingresoMinimoAndroid() {
+  leerVersionesApp();
+  return versionAppCache.ingresoMinimo;
 }
 app.get('/api/app/version', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
@@ -743,7 +775,8 @@ app.post('/api/auth/login', async (req, res) => {
       secretValue: typeof pin === 'string' ? pin : String(pin ?? ''),
       allowedRoles: ROLES_WORKER,
       ttlHours: config.sessionHours,
-      bloqueo: (user) => bloqueoDiaNoLaborable(user.id, 'inicio de sesión'),
+      bloqueo: async (user) =>
+        (await bloqueoAppAntigua(req, user.id)) || bloqueoDiaNoLaborable(user.id, 'inicio de sesión'),
       findUser: async () => {
         const p = await getPool();
         // Ingreso con DNI y contraseña

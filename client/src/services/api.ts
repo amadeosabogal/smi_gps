@@ -1,4 +1,5 @@
 import { getDeviceId } from './deviceId';
+import { cabecerasVersion } from './versionApp';
 import type {
   Usuario,
   EstacionTrabajo,
@@ -97,6 +98,7 @@ async function request(
   const headers: Record<string, string> = { ...(init.headers as Record<string, string>) };
   if (init.body !== undefined) headers['Content-Type'] = 'application/json';
   headers['X-Device-Id'] = getDeviceId(); // el turno queda atado al dispositivo que marcó la entrada
+  Object.assign(headers, await cabecerasVersion()); // el servidor puede exigir una versión mínima para ingresar
   const token = auth.getToken();
   if (token && opts.auth !== false) headers.Authorization = `Bearer ${token}`;
 
