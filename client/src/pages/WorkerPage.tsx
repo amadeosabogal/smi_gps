@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api, auth } from '../services/api';
 import { socket, connectSocket, disconnectSocket } from '../services/socket';
 import { useVisible } from '../services/useVisible';
+import { anotarTurno } from '../services/turno';
 import { geolocationService, type CoordsData } from '../services/geolocation';
 import type { Usuario, EstacionTrabajo, TipoVerificacion, EstadoDiaHoy } from '../types';
 import { ShieldCheck, AlertTriangle, Compass, RefreshCw, ScanFace } from 'lucide-react';
@@ -175,6 +176,7 @@ export const WorkerPage: React.FC = () => {
 
       if (workerInfo && workerInfo.estado_asistencia === 'activo') {
         setIsActiveShift(true);
+        anotarTurno(true);
 
         if (workerInfo.hora_ingreso) {
           const checkInDate = new Date(workerInfo.hora_ingreso).getTime();
@@ -227,6 +229,7 @@ export const WorkerPage: React.FC = () => {
         setTurnoEnOtroDispositivo(false);
         setAlmuerzo(null);
         setIsActiveShift(false);
+        anotarTurno(false);
         setShiftSeconds(0);
         geolocationService.stopTracking();
         if (esAppNativa) nativeTracker.detener();
@@ -830,6 +833,7 @@ export const WorkerPage: React.FC = () => {
 
       setIsCameraOpen(false);
       setIsActiveShift(true);
+      anotarTurno(true);
       inicioTurnoRef.current = Date.now();
       setShiftSeconds(0);
 
@@ -917,6 +921,7 @@ export const WorkerPage: React.FC = () => {
 
       setIsCameraOpen(false);
       setIsActiveShift(false);
+      anotarTurno(false);
       setShiftSeconds(0);
       setCurrentCoords(null);
       setDetectedStation(null);
