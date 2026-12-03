@@ -102,8 +102,8 @@ export const AvisoPrivacidad: React.FC<Props> = ({ onAceptado, onRechazar }) => 
                 </li>
                 <li>Los gestos de la prueba de vida (girar la cabeza, sonreír, abrir la boca, parpadear). No se graba video.</li>
                 <li>Hora de entrada y salida, estación y horario de almuerzo.</li>
-                <li>Ubicación GPS (latitud, longitud, precisión y hora) y si está dentro de su estación.</li>
-                <li>Batería del teléfono y si está cargando (app Android) y un código técnico del dispositivo creado por la propia aplicación.</li>
+                <li>Ubicación GPS (latitud, longitud, precisión y hora) solo en el momento de marcar su entrada, su almuerzo y su salida, y si está dentro de su estación.</li>
+                <li>Un código técnico del dispositivo creado por la propia aplicación.</li>
                 <li>Avisos de su supervisor y si los leyó; intentos rechazados o sospechosos, con foto cuando es de rostro.</li>
                 <li>Registros técnicos del servidor (fecha, hora y dirección IP).</li>
               </ul>
@@ -112,15 +112,8 @@ export const AvisoPrivacidad: React.FC<Props> = ({ onAceptado, onRechazar }) => 
             <Seccion titulo="Cuándo se activan el GPS y la cámara">
               <ul className="list-disc space-y-1 pl-5">
                 <li>
-                  El GPS se registra <strong>solo mientras su turno está activo</strong>, desde que marca la entrada hasta que marca la salida. Fuera
-                  del turno no se registra su ubicación.
-                </li>
-                <li>
-                  En Android, el teléfono pide el permiso “Permitir todo el tiempo” y muestra una notificación fija mientras el rastreo está en
-                  marcha.
-                </li>
-                <li>
-                  <strong>Durante el almuerzo el GPS sigue registrando</strong>, porque el almuerzo ocurre dentro del turno.
+                  El GPS se lee <strong>solo en el momento de marcar</strong> su entrada, el inicio y el fin de su almuerzo y su salida. No se
+                  registra su recorrido ni dónde está entre una marcación y otra.
                 </li>
                 <li>La cámara se enciende solo cuando va a marcar (entrada, salida o almuerzo) o a registrar su rostro. Nunca se envía video.</li>
               </ul>
@@ -128,7 +121,7 @@ export const AvisoPrivacidad: React.FC<Props> = ({ onAceptado, onRechazar }) => 
 
             <Seccion titulo="Lo que la aplicación no hace">
               <ul className="list-disc space-y-1 pl-5">
-                <li>No sigue su ubicación fuera del turno.</li>
+                <li>No sigue su ubicación: solo la lee cuando usted marca.</li>
                 <li>No graba video ni audio y no usa el micrófono.</li>
                 <li>No lee sus contactos, mensajes, llamadas, fotos, archivos ni otras aplicaciones.</li>
                 <li>No vende ni cede sus datos con fines comerciales o publicitarios.</li>
@@ -147,7 +140,7 @@ export const AvisoPrivacidad: React.FC<Props> = ({ onAceptado, onRechazar }) => 
 
             <Seccion titulo="Cuánto tiempo se guardan y sus derechos">
               <ul className="list-disc space-y-1 pl-5">
-                <li>{plazo(info.plazos.gpsDias, 'Puntos GPS del recorrido')}</li>
+                <li>{plazo(info.plazos.gpsDias, 'Puntos GPS de recorridos anteriores a la versión 1.0.10')}</li>
                 <li>{plazo(info.plazos.fotosDias, 'Fotos de verificación')}</li>
                 <li>{plazo(info.plazos.registrosDias, 'Asistencias, alertas y avisos')}</li>
                 <li>

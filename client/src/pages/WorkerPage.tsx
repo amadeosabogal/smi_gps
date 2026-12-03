@@ -13,8 +13,7 @@ import { PushAlertCard } from '../components/PushAlertCard';
 import { AuthLayout } from '../components/AuthLayout';
 import { BrandLogo } from '../components/BrandLogo';
 import { syncPush, releasePush } from '../services/push';
-import { esAppIOS, esAppNativa, nativeTracker, permisosCompletos, type EstadoRastreo } from '../services/nativeTracker';
-import { NativePermissionsModal } from '../components/NativePermissionsModal';
+import { esAppAndroid, esAppIOS, esAppNativa, nativeTracker } from '../services/nativeTracker';
 import { useAutorizacion, mensajeRespuesta, NOMBRE_MARCACION } from '../services/useAutorizacion';
 import { DiaNoLaborable } from '../components/DiaNoLaborable';
 import { AvisoPrivacidad } from '../components/AvisoPrivacidad';
@@ -36,12 +35,8 @@ export const WorkerPage: React.FC = () => {
   gpsCfgRef.current = gpsCfg;
   const [gpsBuscando, setGpsBuscando] = useState<boolean>(false);
   const [gpsMensaje, setGpsMensaje] = useState<string>('');
-  const [gpsImprecisa, setGpsImprecisa] = useState<number | null>(null); // precisión actual (m) si es insuficiente
-  const [wakeLockActivo, setWakeLockActivo] = useState<boolean>(false);
-  // App Android: estado del servicio de rastreo en segundo plano y guía de permisos
-  const [estadoNativo, setEstadoNativo] = useState<EstadoRastreo | null>(null);
-  const [permisosAbierto, setPermisosAbierto] = useState<boolean>(false);
-  const [errorNativo, setErrorNativo] = useState<string | null>(null);
+  // App Android: el servicio de avisos del celular está corriendo (recibe alertas y recordatorios con la app cerrada)
+  const [avisosActivos, setAvisosActivos] = useState<boolean>(false);
   // El turno activo se inició en otro dispositivo: este no registra ubicación (evita mezclar dos celulares)
   const [turnoEnOtroDispositivo, setTurnoEnOtroDispositivo] = useState<boolean>(false);
 
@@ -214,31 +209,18 @@ export const WorkerPage: React.FC = () => {
             : null
         );
 
-        if (workerInfo.en_otro_dispositivo) {
-          // El turno es de otro teléfono: aquí no se rastrea (el servidor ignoraría esos puntos)
-          setTurnoEnOtroDispositivo(true);
-          geolocationService.stopTracking();
-          if (esAppNativa) nativeTracker.detener();
-        } else {
-          setTurnoEnOtroDispositivo(false);
-          if (!geolocationService.getTrackingStatus()) {
-            startContinuousTracking(selectedUser.id);
-          }
-        }
+        // Si el turno es de otro teléfono, aquí no se puede marcar el almuerzo
+        setTurnoEnOtroDispositivo(Boolean(workerInfo.en_otro_dispositivo));
       } else {
         setTurnoEnOtroDispositivo(false);
         setAlmuerzo(null);
         setIsActiveShift(false);
         anotarTurno(false);
         setShiftSeconds(0);
-        geolocationService.stopTracking();
-        if (esAppNativa) nativeTracker.detener();
       }
     } catch (err: any) {
       if (err?.data?.codigo === 'DIA_NO_LABORABLE') {
         setDiaBloqueado({ fecha: err.data.fecha || null, motivo: err.data.motivo || null });
-        geolocationService.stopTracking();
-        if (esAppNativa) nativeTracker.detener();
         return;
       }
       if (err?.data?.codigo === 'ACEPTACION_REQUERIDA') {
@@ -270,50 +252,38 @@ export const WorkerPage: React.FC = () => {
     if (isAuthenticated) checkShiftStatus();
   }, [checkShiftStatus, isAuthenticated]);
 
-  // App Android: la ubicación la envía el servicio nativo. Aquí solo se refresca lo que ve el trabajador
-  // (zona, estado del servicio) y, si el servicio se hubiera detenido, se vuelve a iniciar.
+  // Al volver a la app durante el turno se consulta el estado (salida forzada, autorización aprobada…)
   useEffect(() => {
-    if (!esAppNativa || !isActiveShift) return;
-    const refrescar = () => {
-      if (document.visibilityState !== 'visible') return;
-      checkShiftStatus();
-      nativeTracker.estado().then(setEstadoNativo).catch(() => {});
+    if (!isActiveShift) return;
+    const alVolver = () => {
+      if (document.visibilityState === 'visible') checkShiftStatus();
     };
-    nativeTracker.estado().then(setEstadoNativo).catch(() => {});
-    const id = setInterval(refrescar, 15_000);
-    document.addEventListener('visibilitychange', refrescar);
-    return () => {
-      clearInterval(id);
-      document.removeEventListener('visibilitychange', refrescar);
-    };
+    document.addEventListener('visibilitychange', alVolver);
+    return () => document.removeEventListener('visibilitychange', alVolver);
   }, [isActiveShift, checkShiftStatus]);
 
-  // Si el trabajador apaga la ubicación del celular durante el turno, la pantalla se bloquea hasta que la reactive
-  // (el servicio nativo ya dejó el aviso en el celular y se lo informa al supervisor).
-  const ubicacionApagada = esAppNativa && isActiveShift && !!estadoNativo && !estadoNativo.permisos.ubicacionActivada;
-  // Igual si le quitan la ubicación "todo el tiempo" (p. ej. "solo mientras se usa la app") o la precisa
-  const permisoIncompleto =
-    esAppNativa &&
-    isActiveShift &&
-    !turnoEnOtroDispositivo &&
-    !!estadoNativo &&
-    estadoNativo.permisos.ubicacionActivada &&
-    (!estadoNativo.permisos.segundoPlano || !estadoNativo.permisos.ubicacionPrecisa);
+  // App Android: con un turno activo corre un servicio liviano que recibe los avisos de la oficina (alertas y
+  // recordatorios) aunque la app esté cerrada; no usa el GPS. Al abrir la app se le renueva el token. Sin turno se detiene.
   useEffect(() => {
-    if (!visible || (!ubicacionApagada && !permisoIncompleto)) return;
-    const id = setInterval(() => nativeTracker.estado().then(setEstadoNativo).catch(() => {}), 3_000);
-    return () => clearInterval(id);
-  }, [visible, ubicacionApagada, permisoIncompleto]);
-  // Cada cambio (se quitó o se restableció) se anota en el teléfono y se informa a la oficina
-  useEffect(() => {
-    if (esAppNativa && isActiveShift) nativeTracker.revisarPermisos().catch(() => {});
-  }, [permisoIncompleto, isActiveShift]);
-
-  const corregirPermiso = async () => {
-    const precisa = estadoNativo?.permisos.ubicacionPrecisa;
-    await (precisa ? nativeTracker.pedirSegundoPlano() : nativeTracker.pedirUbicacion()).catch(() => {});
-    nativeTracker.estado().then(setEstadoNativo).catch(() => {});
-  };
+    if (!esAppAndroid) return;
+    if (!isAuthenticated || !isActiveShift || turnoEnOtroDispositivo) {
+      setAvisosActivos(false);
+      nativeTracker.detener();
+      return;
+    }
+    if (!visible) return;
+    let vigente = true;
+    nativeTracker
+      .asegurarAvisos()
+      .then(() => vigente && setAvisosActivos(true))
+      .catch((err) => {
+        console.warn('No se pudo activar los avisos en segundo plano:', err);
+        if (vigente) setAvisosActivos(false);
+      });
+    return () => {
+      vigente = false;
+    };
+  }, [isAuthenticated, isActiveShift, turnoEnOtroDispositivo, visible]);
 
   // Reloj del almuerzo
   useEffect(() => {
@@ -334,10 +304,9 @@ export const WorkerPage: React.FC = () => {
     return () => clearInterval(interval);
   }, [visible, isActiveShift]);
 
-  // App instalada, en turno y fuera de la vista: se corta la conexión en vivo (gasta batería). Las alertas siguen llegando
-  // como notificación, porque las trae el rastreo nativo con cada envío de ubicación.
-  const pausarConexion =
-    esAppNativa && !visible && isActiveShift && !turnoEnOtroDispositivo && Boolean(estadoNativo?.activo) && !errorNativo;
+  // App Android, en turno y fuera de la vista: se corta la conexión en vivo (gasta batería). Las alertas siguen llegando
+  // por el servicio de avisos.
+  const pausarConexion = esAppAndroid && !visible && isActiveShift && avisosActivos;
   useEffect(() => {
     if (!isAuthenticated) return;
     if (pausarConexion) disconnectSocket();
@@ -353,85 +322,22 @@ export const WorkerPage: React.FC = () => {
       .padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
   };
 
-  // Control de frecuencia: el GPS puede avisar cada segundo, pero guardar un punto por segundo llenaría la base
-  // de datos y saturaría el servidor. Se envía un punto cada 15 s, o antes (mín. 5 s) si el trabajador se movió.
-  const lastPingRef = useRef<{ t: number; lat: number; lng: number } | null>(null);
-
-  const metersBetween = (lat1: number, lon1: number, lat2: number, lon2: number) => {
-    const rad = (x: number) => (x * Math.PI) / 180;
-    const a =
-      Math.sin(rad(lat2 - lat1) / 2) ** 2 +
-      Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(rad(lon2 - lon1) / 2) ** 2;
-    return 6371e3 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  };
-
-  // Continuous tracking helper
-  const startContinuousTracking = (usuarioId: number) => {
-    // App Android: el servicio nativo captura y envía la ubicación aunque la pantalla esté apagada
-    if (esAppNativa) {
-      nativeTracker
-        .asegurarRastreo()
-        .then((est) => {
-          setEstadoNativo(est);
-          setErrorNativo(null);
-        })
-        .catch((err: any) => {
-          if (err?.data?.codigo === 'OTRO_DISPOSITIVO') {
-            setTurnoEnOtroDispositivo(true);
-            return;
-          }
-          setErrorNativo(err?.message || 'No se pudo iniciar el rastreo en segundo plano');
-        });
-      return;
-    }
-    lastPingRef.current = null;
-    geolocationService.startTracking(
-      async (coords) => {
-        setCurrentCoords(coords);
-
-        const last = lastPingRef.current;
-        const now = Date.now();
-        if (last) {
-          const elapsed = now - last.t;
-          const moved = metersBetween(last.lat, last.lng, coords.latitude, coords.longitude);
-          const toca = elapsed >= 15_000 || (moved >= 25 && elapsed >= 5_000);
-          if (!toca) return;
-        }
-        // Un punto impreciso no se envía: dejaría al trabajador "ubicado" donde no está
-        if (coords.accuracy > gpsCfgRef.current.maxPrecisionPing) {
-          setGpsImprecisa(Math.round(coords.accuracy));
-          return;
-        }
-        setGpsImprecisa(null);
-        lastPingRef.current = { t: now, lat: coords.latitude, lng: coords.longitude };
-
-        try {
-          const res = await api.sendLocationPing(
-            usuarioId,
-            coords.latitude,
-            coords.longitude,
-            coords.accuracy,
-            Date.now() - coords.timestamp
-          );
-          if (res.imprecisa) setGpsImprecisa(res.precision);
-          if (res.geocerca) {
-            setIsInsideStation(res.geocerca.dentroDeEstacion);
-            setDetectedStation(res.geocerca.estacion);
-            setDistanceToNearest(res.geocerca.distanciaMetros);
-          }
-        } catch (err: any) {
-          if (err?.data?.codigo === 'OTRO_DISPOSITIVO') {
-            setTurnoEnOtroDispositivo(true);
-            geolocationService.stopTracking();
-            return;
-          }
-          console.error('Error enviando telemetría GPS:', err);
-        }
-      },
-      () => {
-        console.warn('Permiso o acceso GPS no disponible en este momento');
+  // Ubicación que se guarda con cada marcación de almuerzo o salida: una lectura GPS del momento. Si no se logra, se marca
+  // igual y queda "sin ubicación". La entrada exige más precisión y tiene su propio flujo (prepararUbicacionPrecisa).
+  const ubicacionDeMarca = async (): Promise<CoordsData | null> => {
+    const maxPrec = gpsCfgRef.current.maxPrecisionPing;
+    try {
+      const lectura = await geolocationService.getPrecisePosition({ maxAccuracy: maxPrec, waitMs: 6000 });
+      if (lectura.precise) {
+        setCurrentCoords(lectura.coords);
+        return lectura.coords;
       }
-    );
+    } catch {
+      /* se prueba con la lectura anterior */
+    }
+    const previa = currentCoords;
+    if (previa && previa.accuracy <= maxPrec && Date.now() - previa.timestamp <= 25000) return previa;
+    return null;
   };
 
   // Ingreso: el servidor valida el PIN (con límite de intentos) y entrega la sesión
@@ -503,67 +409,11 @@ export const WorkerPage: React.FC = () => {
     if (isAuthenticated) api.getGpsConfig().then(setGpsCfg).catch(() => {});
   }, [isAuthenticated]);
 
-  // Durante el turno: mantener la pantalla encendida (el navegador deja de entregar el GPS con la pantalla
-  // apagada o la app en segundo plano) y reportar la posición al instante cuando se vuelve a la app.
-  useEffect(() => {
-    if (esAppNativa || !isActiveShift || !selectedUser || turnoEnOtroDispositivo) return; // en la app instalada no hace falta mantener la pantalla encendida
-    const usuarioId = selectedUser.id;
-    let lock: WakeLockSentinel | null = null;
-
-    const mantenerPantalla = async () => {
-      try {
-        if ('wakeLock' in navigator && document.visibilityState === 'visible') {
-          lock = await navigator.wakeLock.request('screen');
-          setWakeLockActivo(true);
-          lock.addEventListener('release', () => setWakeLockActivo(false));
-        }
-      } catch {
-        setWakeLockActivo(false);
-      }
-    };
-
-    const reportarAhora = async () => {
-      try {
-        const r = await geolocationService.getPrecisePosition({ maxAccuracy: gpsCfgRef.current.maxPrecisionPing, waitMs: 8000 });
-        setCurrentCoords(r.coords);
-        if (!r.precise) {
-          setGpsImprecisa(Math.round(r.coords.accuracy));
-          return;
-        }
-        setGpsImprecisa(null);
-        lastPingRef.current = { t: Date.now(), lat: r.coords.latitude, lng: r.coords.longitude };
-        const res = await api.sendLocationPing(usuarioId, r.coords.latitude, r.coords.longitude, r.coords.accuracy, Date.now() - r.coords.timestamp);
-        if (res.geocerca) {
-          setIsInsideStation(res.geocerca.dentroDeEstacion);
-          setDetectedStation(res.geocerca.estacion);
-          setDistanceToNearest(res.geocerca.distanciaMetros);
-        }
-      } catch {
-        /* sin señal por ahora: el seguimiento normal lo intentará de nuevo */
-      }
-    };
-
-    const alVolver = () => {
-      if (document.visibilityState === 'visible') {
-        mantenerPantalla();
-        reportarAhora();
-      }
-    };
-
-    mantenerPantalla();
-    document.addEventListener('visibilitychange', alVolver);
-    return () => {
-      document.removeEventListener('visibilitychange', alVolver);
-      lock?.release().catch(() => {});
-      setWakeLockActivo(false);
-    };
-  }, [isActiveShift, selectedUser, turnoEnOtroDispositivo]);
-
-  // Un administrador cerró el turno (salida forzada): se avisa al instante y se detiene el rastreo
+  // Un administrador cerró el turno (salida forzada): se avisa al instante
   useEffect(() => {
     if (!isAuthenticated) return;
     const onCerrado = () => {
-      setAlertaActiva({ id: null, mensaje: 'Un administrador registró su salida. Su turno ha terminado y su ubicación ya no se comparte.' });
+      setAlertaActiva({ id: null, mensaje: 'Un administrador registró su salida. Su turno ha terminado.' });
       if ('vibrate' in navigator) navigator.vibrate([300, 150, 300]);
       checkShiftStatus();
     };
@@ -604,10 +454,9 @@ export const WorkerPage: React.FC = () => {
     // Si ya había dado permiso, se vuelve a registrar este celular en el servidor (sin preguntar nada)
     if (!esAppNativa) syncPush();
 
-    // App instalada: las alertas llegan como notificación del sistema (las trae el rastreo nativo).
-    // Al tocarla se abre la app con la alerta: se muestra completa y queda marcada como leída.
+    // App instalada: si el trabajador abrió la app tocando la notificación de una alerta, se muestra completa y queda
+    // marcada como leída
     let revisarAlertaNativa: (() => void) | null = null;
-    let dejarDeEscuchar: (() => void) | null = null;
     if (esAppNativa) {
       revisarAlertaNativa = async () => {
         if (document.visibilityState !== 'visible') return;
@@ -619,14 +468,12 @@ export const WorkerPage: React.FC = () => {
       };
       revisarAlertaNativa();
       document.addEventListener('visibilitychange', revisarAlertaNativa);
-      if (esAppIOS) dejarDeEscuchar = nativeTracker.alTocarAlerta(revisarAlertaNativa);
     }
 
     return () => {
-      dejarDeEscuchar?.();
+      if (revisarAlertaNativa) document.removeEventListener('visibilitychange', revisarAlertaNativa);
       socket.off('alerta', onSocketAlert);
       navigator.serviceWorker?.removeEventListener('message', onSwMessage);
-      if (revisarAlertaNativa) document.removeEventListener('visibilitychange', revisarAlertaNativa);
     };
   }, [isAuthenticated]);
 
@@ -714,17 +561,6 @@ export const WorkerPage: React.FC = () => {
 
   const iniciarMarcacion = async (tipo: 'entrada' | 'salida') => {
     if (gpsBuscando) return;
-    // App Android: antes de iniciar el turno deben estar concedidos los permisos del rastreo en segundo plano
-    if (esAppNativa && tipo === 'entrada') {
-      try {
-        if (!permisosCompletos(await nativeTracker.estado())) {
-          setPermisosAbierto(true);
-          return;
-        }
-      } catch {
-        /* si no se puede consultar, se deja continuar y el inicio del servicio avisará */
-      }
-    }
     await continuarMarcacion(tipo);
   };
 
@@ -733,7 +569,7 @@ export const WorkerPage: React.FC = () => {
     const mensaje = mensajeRespuesta(s);
     if (!mensaje) return;
     if (s.estado === 'aprobada' && 'vibrate' in navigator) navigator.vibrate([100, 50, 100]);
-    // Primero se actualiza el turno (así el rastreo empieza o se detiene sin esperar a que cierre el aviso)
+    // Primero se actualiza el turno (así la pantalla ya lo muestra cuando cierre el aviso)
     checkShiftStatus().finally(() => alert(mensaje));
   });
 
@@ -760,10 +596,8 @@ export const WorkerPage: React.FC = () => {
       }
       if (!pos) throw new Error(`Su ubicación no es lo bastante precisa (se requiere ±${maxPrec} m). Salga a un lugar abierto e intente de nuevo.`);
       setCurrentCoords(pos);
-    } else if (tipo === 'salida') {
-      pos = currentCoords || geolocationService.getLastKnownCoords();
-      // App Android: se envían los puntos pendientes mientras el turno sigue abierto
-      if (esAppNativa) await nativeTracker.enviarPendientes();
+    } else {
+      pos = await ubicacionDeMarca(); // salida y almuerzo: la ubicación del momento, si se logra
     }
 
     const r = await api.pedirAutorizacion({
@@ -843,7 +677,6 @@ export const WorkerPage: React.FC = () => {
         setDistanceToNearest(res.geocerca.distanciaMetros);
       }
 
-      startContinuousTracking(selectedUser.id);
       if ('vibrate' in navigator) navigator.vibrate([100, 50, 100]);
       alert(`Entrada confirmada con reconocimiento facial (${similarity}% de similitud). Buen turno.`);
     } catch (err: any) {
@@ -854,18 +687,20 @@ export const WorkerPage: React.FC = () => {
     }
   };
 
-  // Inicio / fin del almuerzo (con verificación facial). El rastreo GPS continúa sin cambios.
+  // Inicio / fin del almuerzo (con verificación facial). Se guarda el GPS del momento.
   const handleAlmuerzoConFoto = async (tipo: 'almuerzo_inicio' | 'almuerzo_fin', fotoBase64: string) => {
     setActionLoading(true);
     try {
+      const pos = await ubicacionDeMarca();
+      const ubicacion = pos ? { latitud: pos.latitude, longitud: pos.longitude, precision: pos.accuracy, antiguedadMs: Date.now() - pos.timestamp } : null;
       if (tipo === 'almuerzo_inicio') {
-        const r = await api.lunchStart(fotoBase64);
+        const r = await api.lunchStart(fotoBase64, ubicacion);
         if ('vibrate' in navigator) navigator.vibrate([100, 50, 100]);
         alert(
-          `Almuerzo iniciado. Tiene ${r.almuerzo.permitidoMinutos} minutos. Su ubicación sigue registrándose. Al volver, toque "Terminar almuerzo".`
+          `Almuerzo iniciado. Tiene ${r.almuerzo.permitidoMinutos} minutos. Al volver, toque "Terminar almuerzo".`
         );
       } else {
-        const r = await api.lunchEnd(fotoBase64);
+        const r = await api.lunchEnd(fotoBase64, ubicacion);
         if ('vibrate' in navigator) navigator.vibrate([150]);
         alert(
           r.almuerzo.excedido
@@ -887,25 +722,11 @@ export const WorkerPage: React.FC = () => {
     setActionLoading(true);
 
     try {
-      // Al registrar salida, el turno ya estaba activo y rastreando, por lo que las coordenadas son inmediatas
-      const pos = currentCoords || geolocationService.getLastKnownCoords();
-      let lat = pos?.latitude;
-      let lng = pos?.longitude;
-      let acc = pos?.accuracy;
-
-      if (lat === undefined || lng === undefined) {
-        try {
-          const freshPos = await geolocationService.getCurrentPosition({ allowCached: true, maxWaitMs: 2500 });
-          lat = freshPos.latitude;
-          lng = freshPos.longitude;
-          acc = freshPos.accuracy;
-        } catch {
-          console.warn('GPS no disponible al salir, procediendo con salida');
-        }
-      }
-
-      // App Android: se envían los últimos puntos antes de cerrar el turno (después el servidor ya no los acepta)
-      if (esAppNativa) await nativeTracker.enviarPendientes();
+      // La ubicación de la salida: una lectura GPS del momento (si no se logra, la salida se registra igual)
+      const pos = await ubicacionDeMarca();
+      const lat = pos?.latitude;
+      const lng = pos?.longitude;
+      const acc = pos?.accuracy;
 
       await api.checkOut(
         selectedUser.id,
@@ -916,8 +737,6 @@ export const WorkerPage: React.FC = () => {
         similarity,
         isVerified
       );
-      await geolocationService.stopTracking();
-      if (esAppNativa) await nativeTracker.detener();
 
       setIsCameraOpen(false);
       setIsActiveShift(false);
@@ -1236,7 +1055,7 @@ export const WorkerPage: React.FC = () => {
                         <p className={`mt-0.5 text-sm ${excedido ? 'font-semibold text-red-800' : 'text-slate-600'}`}>
                           {excedido
                             ? `Se pasó del tiempo permitido (${almuerzo.permitidoMinutos} min). Termine su almuerzo.`
-                            : `Tiene ${almuerzo.permitidoMinutos} minutos. Su ubicación sigue registrándose.`}
+                            : `Tiene ${almuerzo.permitidoMinutos} minutos para volver.`}
                         </p>
                         <button
                           onClick={() => {
@@ -1322,135 +1141,24 @@ export const WorkerPage: React.FC = () => {
                 className={isActiveShift && turnoEnOtroDispositivo ? 'text-amber-800' : isActiveShift ? 'text-green-800' : 'text-slate-600'}
               >
                 {isActiveShift && turnoEnOtroDispositivo
-                  ? 'GPS en pausa: su turno está activo en otro dispositivo.'
-                  : isActiveShift
-                  ? 'GPS activo: su ubicación se envía durante el turno.'
-                  : 'GPS inactivo: su ubicación no se comparte fuera del turno.'}
+                  ? 'Su turno está activo en otro dispositivo.'
+                  : 'Su ubicación se guarda solo al marcar entrada, almuerzo y salida.'}
               </span>
             </div>
           </section>
 
           {/* Estación y ubicación (solo con turno activo) */}
-          {ubicacionApagada && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/90 p-4" role="alertdialog" aria-modal="true">
-              <div className="w-full max-w-sm border-t-4 border-t-red-700 bg-white p-5 shadow-xl">
-                <div className="flex items-center gap-2 text-red-800">
-                  <AlertTriangle className="h-6 w-6 flex-shrink-0" />
-                  <h2 className="text-lg font-semibold">Active su ubicación</h2>
-                </div>
-                <p className="mt-2 text-sm text-slate-700">
-                  Apagó la ubicación del celular durante su turno. Mientras esté apagada no se registra su recorrido. Este
-                  aviso queda registrado y se informa a su supervisor.
-                </p>
-                {esAppIOS && (
-                  <p className="mt-2 text-sm text-slate-700">
-                    En Ajustes → Privacidad y seguridad → Localización, actívela y deje esta aplicación en «Siempre».
-                  </p>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-primary mt-4 w-full py-3 text-base"
-                  onClick={() => nativeTracker.abrirAjustesUbicacion().catch(() => {})}
-                >
-                  {esAppIOS ? 'Abrir ajustes' : 'Abrir ajustes de ubicación'}
-                </button>
-                <p className="mt-2 text-center text-xs text-slate-500">Esta pantalla se cierra sola al activarla.</p>
-              </div>
-            </div>
-          )}
-
-          {/* Falta el permiso "todo el tiempo": se bloquea hasta corregirlo. La salida sí se puede registrar. */}
-          {permisoIncompleto && !isCameraOpen && !actionLoading && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/90 p-4" role="alertdialog" aria-modal="true">
-              <div className="w-full max-w-sm border-t-4 border-t-red-700 bg-white p-5 shadow-xl">
-                <div className="flex items-center gap-2 text-red-800">
-                  <AlertTriangle className="h-6 w-6 flex-shrink-0" />
-                  <h2 className="text-lg font-semibold">{esAppIOS ? 'Permita la ubicación "Siempre"' : 'Permita la ubicación todo el tiempo'}</h2>
-                </div>
-                <p className="mt-2 text-sm text-slate-700">
-                  Con el permiso actual puede no registrarse su recorrido. En Ubicación elija{' '}
-                  <strong>{esAppIOS ? '"Siempre"' : '"Permitir todo el tiempo"'}</strong> y deje activada la ubicación{' '}
-                  <strong>precisa</strong>. Este aviso queda registrado y se informa a la oficina.
-                </p>
-                <button type="button" className="btn btn-primary mt-4 w-full py-3 text-base" onClick={corregirPermiso}>
-                  Cambiar permiso
-                </button>
-                <button type="button" className="btn btn-secondary mt-2 w-full" onClick={() => nativeTracker.abrirAjustes().catch(() => {})}>
-                  Abrir ajustes de la aplicación
-                </button>
-                <button type="button" className="btn btn-secondary mt-2 w-full" onClick={() => iniciarMarcacion('salida')}>
-                  Registrar salida
-                </button>
-                <p className="mt-2 text-center text-xs text-slate-500">Esta pantalla se cierra sola al corregirlo.</p>
-              </div>
-            </div>
-          )}
-
           {isActiveShift && (
             <div className="space-y-4">
-              {gpsImprecisa !== null && (
-                <section className="panel border-l-4 border-l-red-700 p-4">
-                  <h3 className="text-sm font-semibold text-red-800">Señal GPS imprecisa (±{gpsImprecisa} m)</h3>
-                  <p className="mt-0.5 text-sm text-slate-700">
-                    Su ubicación no se está registrando. Salga a un lugar abierto o active la ubicación de alta precisión
-                    en su celular.
-                  </p>
-                </section>
-              )}
-
-              {turnoEnOtroDispositivo ? (
+              {turnoEnOtroDispositivo && (
                 <section className="panel border-l-4 border-l-amber-600 p-4">
                   <h3 className="text-sm font-semibold text-slate-900">Su turno está activo en otro dispositivo</h3>
                   <p className="mt-0.5 text-sm text-slate-600">
-                    Este teléfono no registra su ubicación: solo lo hace el dispositivo donde marcó la entrada. Para continuar
+                    Este teléfono no puede marcar el almuerzo: solo lo hace el dispositivo donde marcó la entrada. Para continuar
                     aquí, registre su salida en el otro dispositivo y vuelva a marcar su entrada en este. Si ya no tiene el
                     otro dispositivo, también puede registrar la salida desde aquí.
                   </p>
                 </section>
-              ) : esAppNativa ? (
-                <section
-                  className={`panel border-l-4 p-4 ${
-                    errorNativo || (estadoNativo && !estadoNativo.servicioCorriendo) ? 'border-l-red-700' : 'border-l-green-700'
-                  }`}
-                >
-                  {errorNativo || (estadoNativo && !estadoNativo.servicioCorriendo) ? (
-                    <>
-                      <h3 className="text-sm font-semibold text-red-800">El rastreo en segundo plano no está activo</h3>
-                      <p className="mt-0.5 text-sm text-slate-700">
-                        {errorNativo || estadoNativo?.ultimoError || 'Su ubicación no se está registrando.'}
-                      </p>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm mt-2"
-                        onClick={() => selectedUser && startContinuousTracking(selectedUser.id)}
-                      >
-                        Reintentar
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <h3 className="text-sm font-semibold text-slate-900">Rastreo activo en segundo plano</h3>
-                      <p className="mt-0.5 text-sm text-slate-600">
-                        {esAppIOS
-                          ? 'Su ubicación se registra durante el turno aunque apague la pantalla o use otras aplicaciones. No cierre esta aplicación deslizándola hacia arriba hasta registrar su salida.'
-                          : 'Su ubicación se registra durante el turno aunque apague la pantalla o cierre esta aplicación. No desinstale ni detenga la aplicación hasta registrar su salida.'}
-                        {/* se envía una vez por minuto: unos pocos puntos en espera son normales */}
-                        {estadoNativo && estadoNativo.pendientes > 12
-                          ? ` Sin conexión: ${estadoNativo.pendientes} puntos pendientes de enviar.`
-                          : ''}
-                      </p>
-                    </>
-                  )}
-                </section>
-              ) : (
-              <section className="panel border-l-4 border-l-amber-600 p-4">
-                <h3 className="text-sm font-semibold text-slate-900">Mantenga esta aplicación abierta</h3>
-                <p className="mt-0.5 text-sm text-slate-600">
-                  Para que su ubicación se actualice, deje esta pantalla abierta y encendida
-                  {wakeLockActivo ? ' (la pantalla no se apagará sola mientras esta aplicación esté abierta)' : ''}. Si bloquea
-                  el teléfono o cambia de aplicación, el seguimiento se detiene.
-                </p>
-              </section>
               )}
 
               <section
@@ -1465,7 +1173,7 @@ export const WorkerPage: React.FC = () => {
                 )}
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">
-                    {isInsideStation ? `En estación: ${detectedStation?.nombre}` : 'Fuera de su estación de trabajo'}
+                    {isInsideStation ? `Última marcación en estación: ${detectedStation?.nombre}` : 'Última marcación fuera de su estación de trabajo'}
                   </h3>
                   <p className="mt-0.5 text-sm text-slate-600">
                     {isInsideStation
@@ -1517,7 +1225,7 @@ export const WorkerPage: React.FC = () => {
         </div>
 
         <footer className="mt-8 border-t border-slate-300 pt-4 text-center text-sm text-slate-600">
-          <p>Su privacidad está protegida: el rastreo GPS solo opera durante su turno activo.</p>
+          <p>Su privacidad está protegida: su ubicación solo se guarda cuando usted marca.</p>
         </footer>
       </main>
 
@@ -1543,16 +1251,6 @@ export const WorkerPage: React.FC = () => {
         />
       )}
 
-      {/* App Android: guía de permisos del rastreo en segundo plano */}
-      {esAppNativa && permisosAbierto && (
-        <NativePermissionsModal
-          onCancelar={() => setPermisosAbierto(false)}
-          onListo={() => {
-            setPermisosAbierto(false);
-            continuarMarcacion('entrada');
-          }}
-        />
-      )}
     </div>
   );
 };

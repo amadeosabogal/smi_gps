@@ -143,7 +143,7 @@ export interface DatosTrabajadorEnVivo {
   segundos_sin_ping?: number | null; // antigüedad de la última señal GPS recibida
   permiso_quitado?: number; // 1 = su celular dejó de permitir la ubicación "todo el tiempo" en este turno
   gps_imprecisa?: boolean; // el celular está enviando una ubicación demasiado imprecisa
-  en_almuerzo?: boolean; // está en su almuerzo (el GPS sigue registrándose)
+  en_almuerzo?: boolean; // está en su almuerzo
   almuerzo_segundos?: number | null; // desde hace cuánto
   almuerzo_inicio?: string | null;
   bateria?: number | null; // % de batería del teléfono (solo app Android)
@@ -182,30 +182,23 @@ export interface CambioColocacion {
   radio?: number;
 }
 
-// Recorrido de un turno (puntos GPS guardados entre la entrada y la salida)
-export interface PuntoRecorrido {
-  lat: number;
-  lng: number;
-  precision: number | null;
-  estacionId: number | null;
+// Ubicaciones de un turno: solo las de cada marcación (la app no guarda recorrido)
+export type TipoMarcacion = 'entrada' | 'almuerzo_inicio' | 'almuerzo_fin' | 'salida';
+
+export interface Marcacion {
+  tipo: TipoMarcacion;
   fecha: string;
-  bateria?: number | null;
-  cargando?: boolean | null;
+  lat: number | null;
+  lng: number | null;
+  precision: number | null;
+  estacion: { id: number; nombre: string; codigo?: string } | null;
+  dentroDeEstacion: boolean | null;
+  distanciaMetros: number | null;
+  nota: string | null;
 }
 
-export interface AlmuerzoTurno {
-  id: number;
-  inicio_en: string;
-  fin_en: string | null;
-  cierre: string | null;
-  foto_inicio: number;
-  foto_fin: number;
-}
-
-export interface RecorridoTurno {
+export interface MarcacionesTurno {
   ahora: string;
-  almuerzoMinutos?: number;
-  almuerzos?: AlmuerzoTurno[];
   asistencia: {
     id: number;
     usuario_id: number;
@@ -216,7 +209,7 @@ export interface RecorridoTurno {
     hora_salida: string | null;
     estado: 'activo' | 'completado';
   };
-  puntos: PuntoRecorrido[];
+  marcaciones: Marcacion[];
 }
 
 // Qué se está verificando con el rostro (cada uno tiene su propio ticket de un solo uso en el servidor)

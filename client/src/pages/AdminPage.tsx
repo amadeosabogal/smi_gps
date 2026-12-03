@@ -3,10 +3,9 @@ import { api, auth } from '../services/api';
 import { socket, connectSocket, disconnectSocket } from '../services/socket';
 import { GoogleLiveMap } from '../components/GoogleLiveMap';
 import { StationPlacementPanel } from '../components/StationPlacementPanel';
-import { RouteHistoryModal } from '../components/RouteHistoryModal';
+import { MarcacionesModal } from '../components/MarcacionesModal';
 import { CalendarioPanel } from '../components/CalendarioPanel';
 import { RecordatoriosPanel } from '../components/RecordatoriosPanel';
-import { SIN_SENAL_SEG } from '../services/senal';
 import { marcaNombre } from '../brand';
 import { GestionTrabajadorModal } from '../components/GestionTrabajadorModal';
 import { EnrolFaceModal } from '../components/EnrolFaceModal';
@@ -32,9 +31,6 @@ import {
   Plus,
   Trash2,
   Pencil,
-  Battery,
-  BatteryCharging,
-  BatteryLow,
   LogOut,
   X,
   Link,
@@ -190,7 +186,7 @@ export const AdminPage: React.FC = () => {
   const [editForm, setEditForm] = useState({ codigo: '', nombre: '', descripcion: '', latitud: '', longitud: '', radio: '', color: '#3B82F6', proyecto: '' });
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
-  // Recorrido de un turno (visor con mapa y reproducción)
+  // Marcaciones de un turno (mapa con la ubicación de cada una)
   const [rutaTurnoId, setRutaTurnoId] = useState<number | null>(null);
 
   // Registrar una estación directamente sobre el mapa en tiempo real
@@ -1075,7 +1071,7 @@ export const AdminPage: React.FC = () => {
         titulo="Acceso al panel"
         subtitulo="Ingrese con su código de usuario y su clave."
         panelTitulo="Panel de control"
-        panelTexto="Supervise en tiempo real al personal en turno, revise el historial de asistencia y administre estaciones y datos biométricos."
+        panelTexto="Supervise al personal en turno, revise el historial de asistencia y administre estaciones y datos biométricos."
       >
         <form onSubmit={handleAdminLogin} className="space-y-5">
           <div>
@@ -1203,7 +1199,7 @@ export const AdminPage: React.FC = () => {
             <nav className="mb-4 flex overflow-x-auto border-b border-slate-300 sm:flex-wrap">
               {(
                 [
-                  { id: 'map', label: 'Mapa en tiempo real' },
+                  { id: 'map', label: 'Mapa de marcaciones' },
                   { id: 'logs', label: `Historial de asistencia (${logsTotal})` },
                   { id: 'workers', label: `Personal y biometría (${workersList.length})` },
                   ...(autorizaciones.habilitado ? [{ id: 'auth', label: 'Autorizaciones', badge: porAutorizar } as const] : []),
@@ -1428,7 +1424,7 @@ export const AdminPage: React.FC = () => {
                                     }}
                                     className="px-2.5 py-1 rounded-lg text-xs font-bold border bg-white text-slate-600 border-slate-300 hover:bg-slate-50 transition active:scale-95"
                                   >
-                                    Ver recorrido
+                                    Ver marcaciones
                                   </button>
                                 )}
                                 <button
@@ -1469,74 +1465,31 @@ export const AdminPage: React.FC = () => {
                               </div>
                             )}
 
-                            {isActive && (() => {
-                              const seg = worker.segundos_sin_ping ?? 0;
-                              const sinSenal = seg > SIN_SENAL_SEG; // demasiado tiempo sin ningún punto GPS
-                              const imprecisa = Boolean(worker.gps_imprecisa) || (worker.precision ?? 0) > 50;
-                              const bat = worker.bateria ?? null;
-                              const cargando = Boolean(worker.cargando);
-                              const batColor = cargando
-                                ? 'text-green-700'
-                                : bat !== null && bat <= 15
-                                ? 'text-red-700'
-                                : bat !== null && bat <= 30
-                                ? 'text-amber-700'
-                                : 'text-slate-600';
-                              return (
-                                <div className="mt-2 border border-slate-200 bg-white p-2 text-sm">
-                                  <div className="flex items-center justify-between">
-                                    <span className="font-medium text-slate-700">
-                                      {worker.estacion_nombre ? `${worker.estacion_nombre}` : 'Sin estación fija'}
-                                    </span>
-                                    <span className={`font-semibold tabular-nums ${imprecisa ? 'text-red-700' : 'text-brand-700'}`}>
-                                      {worker.precision != null ? `±${Math.round(worker.precision)} m` : '—'}
-                                    </span>
-                                  </div>
-                                  <div className="mt-1 flex items-center justify-between text-xs">
-                                    <span className={sinSenal || worker.permiso_quitado ? 'font-semibold text-red-700' : 'text-slate-500'}>
-                                      {worker.permiso_quitado
-                                        ? `Sin permiso "todo el tiempo" · última señal hace ${formatoHace(seg)}`
-                                        : sinSenal
-                                        ? `Sin señal GPS desde hace ${formatoHace(seg)}`
-                                        : `Última señal hace ${formatoHace(seg)}`}
-                                    </span>
-                                    <span className="flex items-center gap-2">
-                                      {imprecisa && <span className="font-semibold text-red-700">GPS impreciso</span>}
-                                      {bat !== null && (
-                                        <span
-                                          className={`inline-flex items-center gap-1 font-semibold tabular-nums ${batColor}`}
-                                          title={cargando ? 'El teléfono está conectado al cargador' : 'Batería del teléfono'}
-                                        >
-                                          {cargando ? (
-                                            <BatteryCharging className="h-3.5 w-3.5" />
-                                          ) : bat <= 15 ? (
-                                            <BatteryLow className="h-3.5 w-3.5" />
-                                          ) : (
-                                            <Battery className="h-3.5 w-3.5" />
-                                          )}
-                                          {bat} %{cargando ? ' · cargando' : ''}
-                                        </span>
-                                      )}
-                                    </span>
-                                  </div>
-                                  {worker.en_almuerzo && (() => {
-                                    const min = Math.floor((worker.almuerzo_segundos ?? 0) / 60);
-                                    const exceso = min - almuerzoMinutos;
-                                    return (
-                                      <p className={`mt-1 text-xs font-semibold ${exceso > 0 ? 'text-red-700' : 'text-cyan-800'}`}>
-                                        Almuerzo: {min} min de {almuerzoMinutos}
-                                        {exceso > 0 ? ` · se pasó ${exceso} min` : ''}. El GPS sigue activo.
-                                      </p>
-                                    );
-                                  })()}
-                                  {sinSenal && bat !== null && bat <= 10 && !cargando && (
-                                    <p className="mt-1 text-xs text-red-700">
-                                      Última batería registrada: {bat} %. Es posible que el teléfono se haya apagado.
-                                    </p>
-                                  )}
+                            {isActive && (
+                              <div className="mt-2 border border-slate-200 bg-white p-2 text-sm">
+                                <div className="flex items-center justify-between">
+                                  <span className="font-medium text-slate-700">
+                                    {worker.estacion_nombre ? `${worker.estacion_nombre}` : 'Sin estación fija'}
+                                  </span>
+                                  <span className="text-xs tabular-nums text-slate-500">
+                                    {worker.precision != null ? `±${Math.round(worker.precision)} m` : '—'}
+                                  </span>
                                 </div>
-                              );
-                            })()}
+                                <p className="mt-1 text-xs text-slate-500">
+                                  Ubicación de su última marcación, hace {formatoHace(worker.segundos_sin_ping ?? 0)}
+                                </p>
+                                {worker.en_almuerzo && (() => {
+                                  const min = Math.floor((worker.almuerzo_segundos ?? 0) / 60);
+                                  const exceso = min - almuerzoMinutos;
+                                  return (
+                                    <p className={`mt-1 text-xs font-semibold ${exceso > 0 ? 'text-red-700' : 'text-cyan-800'}`}>
+                                      Almuerzo: {min} min de {almuerzoMinutos}
+                                      {exceso > 0 ? ` · se pasó ${exceso} min` : ''}.
+                                    </p>
+                                  );
+                                })()}
+                              </div>
+                            )}
                           </div>
                         );
                       })
@@ -1647,7 +1600,7 @@ export const AdminPage: React.FC = () => {
                         <th className="px-4 py-3">Almuerzo</th>
                         <th className="px-4 py-3 text-right">Horas</th>
                         <th className="px-4 py-3 text-center">Estado</th>
-                        <th className="sticky right-0 bg-slate-50 px-4 py-3 text-center shadow-[-6px_0_6px_-6px_rgba(15,23,42,0.25)]">Recorrido</th>
+                        <th className="sticky right-0 bg-slate-50 px-4 py-3 text-center shadow-[-6px_0_6px_-6px_rgba(15,23,42,0.25)]">Marcaciones</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1820,7 +1773,7 @@ export const AdminPage: React.FC = () => {
                             <td className="sticky right-0 bg-white px-4 py-3 text-center shadow-[-6px_0_6px_-6px_rgba(15,23,42,0.25)]">
                               <div className="flex items-center justify-center gap-1.5">
                                 <button type="button" onClick={() => setRutaTurnoId(log.id)} className="btn-secondary btn-sm whitespace-nowrap">
-                                  Ver recorrido
+                                  Ver marcaciones
                                 </button>
                                 {log.estado === 'activo' && (
                                   <button
@@ -2576,7 +2529,7 @@ export const AdminPage: React.FC = () => {
       )}
 
       {rutaTurnoId !== null && (
-        <RouteHistoryModal asistenciaId={rutaTurnoId} workstations={workstations} onClose={() => setRutaTurnoId(null)} />
+        <MarcacionesModal asistenciaId={rutaTurnoId} workstations={workstations} onClose={() => setRutaTurnoId(null)} />
       )}
 
       {/* Modal: Vista Previa de Evidencia Fotográfica y Comparación Biométrica */}

@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
 import type { EstacionTrabajo, DatosTrabajadorEnVivo, ColocacionEstacion, CambioColocacion } from '../types';
 import { Key, AlertTriangle, ExternalLink } from 'lucide-react';
-import { SIN_SENAL_SEG } from '../services/senal';
 
 function escapeXml(unsafe: string) {
   return (unsafe || '')
@@ -327,9 +326,8 @@ export const GoogleLiveMap: React.FC<GoogleLiveMapProps> = ({
     activeWorkers.forEach((worker) => {
       if (!worker.latitud || !worker.longitud) return;
 
-      const sinSenal = (worker.segundos_sin_ping ?? 0) > SIN_SENAL_SEG; // demasiado tiempo sin puntos GPS
-      // Verde en estación, ámbar fuera, gris sin señal y turquesa si está en su almuerzo (el GPS sigue activo)
-      const markerColor = sinSenal ? '#64748b' : worker.en_almuerzo ? '#0e7490' : worker.dentro_de_estacion ? '#1f7a4d' : '#b45f06';
+      // Posición de su última marcación. Verde en estación, ámbar fuera y turquesa si está en su almuerzo
+      const markerColor = worker.en_almuerzo ? '#0e7490' : worker.dentro_de_estacion ? '#1f7a4d' : '#b45f06';
       const initials = worker.nombre_usuario
         .split(' ')
         .slice(0, 2)
@@ -337,7 +335,7 @@ export const GoogleLiveMap: React.FC<GoogleLiveMapProps> = ({
         .join('')
         .toUpperCase();
 
-      // Punto redondo azul con las iniciales; el borde indica el estado (verde en estación, ámbar fuera, gris sin señal)
+      // Punto redondo azul con las iniciales; el borde indica el estado (verde en estación, ámbar fuera)
       const svgIcon = {
         url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(`
           <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16" fill="#1c42ba" stroke="${markerColor}" stroke-width="3.5" /><text x="20" y="24.5" fill="#FFFFFF" font-size="11" font-family="Archivo, sans-serif" font-weight="700" text-anchor="middle">${initials}</text></svg>
@@ -384,19 +382,15 @@ export const GoogleLiveMap: React.FC<GoogleLiveMapProps> = ({
         <p className="mb-1 text-sm font-semibold text-slate-900">Leyenda</p>
         <div className="flex items-center space-x-2">
           <span className="inline-block h-3 w-3 bg-green-700" style={{ borderRadius: '50%' }}></span>
-          <span>Trabajador en su estación</span>
+          <span>En su estación al marcar</span>
         </div>
         <div className="flex items-center space-x-2">
           <span className="inline-block h-3 w-3 bg-amber-600" style={{ borderRadius: '50%' }}></span>
-          <span>Trabajador fuera de zona</span>
+          <span>Fuera de zona al marcar</span>
         </div>
         <div className="flex items-center space-x-2">
           <span className="inline-block h-3 w-3" style={{ borderRadius: '50%', backgroundColor: '#0e7490' }}></span>
           <span>En almuerzo</span>
-        </div>
-        <div className="flex items-center space-x-2">
-          <span className="inline-block h-3 w-3 bg-slate-500" style={{ borderRadius: '50%' }}></span>
-          <span>Sin señal GPS reciente</span>
         </div>
         <div className="flex items-center space-x-2">
           <span className="inline-block h-3 w-3 border-2 border-brand-600"></span>

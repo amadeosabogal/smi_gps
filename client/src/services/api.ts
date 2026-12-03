@@ -10,7 +10,7 @@ import type {
   GrupoAlertas,
   SolicitudMarcacion,
   AutorizacionPanel,
-  RecorridoTurno,
+  MarcacionesTurno,
   TipoVerificacion,
   CalendarioRespuesta,
   EstadoDiaHoy,
@@ -88,6 +88,14 @@ const photoCache = new Map<string, Promise<string>>();
 
 // Ticket de verificación facial (un solo uso): lo entrega el servidor tras reconocer el rostro
 let bioTicket: string | null = null;
+
+/** Ubicación que acompaña a una marcación (almuerzo): la lectura GPS del momento. */
+export interface UbicacionMarca {
+  latitud: number;
+  longitud: number;
+  precision: number;
+  antiguedadMs?: number;
+}
 
 /** Petición autenticada. Si el servidor responde 401 se cierra la sesión local. */
 async function request(
@@ -228,19 +236,20 @@ export const api = {
   },
 
   /** Inicia el almuerzo (exige la verificación facial recién hecha). El GPS no se detiene. */
-  async lunchStart(foto: string): Promise<{ exito: boolean; almuerzo: { id: number; permitidoMinutos: number } }> {
+  async lunchStart(foto: string, ubicacion?: UbicacionMarca | null): Promise<{ exito: boolean; almuerzo: { id: number; permitidoMinutos: number } }> {
     const ticket = bioTicket;
     bioTicket = null;
-    return request('/attendance/lunch/start', { method: 'POST', body: JSON.stringify({ foto, ticket }) });
+    return request('/attendance/lunch/start', { method: 'POST', body: JSON.stringify({ foto, ticket, ...(ubicacion ?? {}) }) });
   },
 
   /** Termina el almuerzo (exige la verificación facial recién hecha). */
   async lunchEnd(
-    foto: string
+    foto: string,
+    ubicacion?: UbicacionMarca | null
   ): Promise<{ exito: boolean; almuerzo: { segundos: number; minutos: number; permitidoMinutos: number; excedido: boolean } }> {
     const ticket = bioTicket;
     bioTicket = null;
-    return request('/attendance/lunch/end', { method: 'POST', body: JSON.stringify({ foto, ticket }) });
+    return request('/attendance/lunch/end', { method: 'POST', body: JSON.stringify({ foto, ticket, ...(ubicacion ?? {}) }) });
   },
 
   /** Un intento fallido de la prueba de vida: queda en la auditoría con su foto y los datos para saber por qué falló. */
@@ -507,9 +516,9 @@ export const api = {
     return request(`/attendance/${asistenciaId}/force-checkout`, { method: 'POST', body: JSON.stringify({ motivo }) });
   },
 
-  /** Puntos GPS de un turno, en orden, para dibujar el recorrido (administración). */
-  async getRoute(asistenciaId: number): Promise<RecorridoTurno> {
-    return request(`/attendance/${asistenciaId}/route`);
+  /** Ubicaciones guardadas en un turno: la de cada marcación (administración). */
+  async getMarcaciones(asistenciaId: number): Promise<MarcacionesTurno> {
+    return request(`/attendance/${asistenciaId}/marcaciones`);
   },
 
   /** Alertas agrupadas por trabajador, día y tipo (con el detalle de cada intento). */
@@ -528,7 +537,7 @@ export const api = {
     return request('/location/ping', { method: 'POST', body: JSON.stringify({ latitud, longitud, precision, antiguedadMs }) });
   },
 
-  /** Token que usa el servicio nativo de Android para enviar la ubicación del turno activo con la app cerrada. */
+  /** Token del turno para el servicio de avisos del celular (Android): solo sirve para consultar avisos de ESTE turno. */
   async getTrackToken(): Promise<{ token: string; asistenciaId: number; vigenciaHoras: number }> {
     return request('/location/track-token', { method: 'POST' });
   },

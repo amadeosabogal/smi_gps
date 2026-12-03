@@ -329,13 +329,43 @@ async function turnoActivoDe(p, usuarioId) {
   turnoCache.set(usuarioId, { t: Date.now(), turno });
   return turno;
 }
+/**
+ * Ubicación de una marcación (almuerzo): la app envía el GPS del momento. Si es buena, pasa a ser también la ubicación
+ * "en vivo" del trabajador (el panel muestra la de su última marcación). Las apps anteriores a la 1.0.10 no la envían:
+ * con ellas se usa la última conocida si es reciente. Devuelve { latitud, longitud } o null si no hay ubicación.
+ */
+async function ubicacionDeMarca(p, body, usuarioId, asistenciaId) {
+  const { latitud, longitud, precision, antiguedadMs } = body || {};
+  const buena =
+    validCoords(latitud, longitud) &&
+    isNum(precision) &&
+    precision > 0 &&
+    precision <= config.gpsMaxPrecisionPing &&
+    !(isNum(antiguedadMs) && antiguedadMs > config.gpsMaxAgeMs);
+  if (buena) {
+    const geo = await detectarEstacionTrabajo(latitud, longitud);
+    await p.request()
+      .input('u', sql.Int, usuarioId).input('a', sql.Int, asistenciaId)
+      .input('lat', sql.Float, latitud).input('lng', sql.Float, longitud).input('acc', sql.Float, precision)
+      .input('est', sql.Int, geo.estacionId).input('dentro', sql.Bit, geo.dentroDeEstacion ? 1 : 0)
+      .query(`UPDATE UbicacionesEnVivo
+              SET asistencia_id = @a, latitud = @lat, longitud = @lng, precision = @acc, estacion_actual_id = @est,
+                  dentro_de_estacion = @dentro, activo = 1, ultimo_ping = GETDATE()
+              WHERE usuario_id = @u`);
+    return { latitud, longitud };
+  }
+  const ult = await p.request().input('u', sql.Int, usuarioId).input('aid', sql.Int, asistenciaId).query(
+    'SELECT latitud, longitud FROM UbicacionesEnVivo WHERE usuario_id = @u AND asistencia_id = @aid AND ultimo_ping > DATEADD(MINUTE, -5, GETDATE())');
+  const pos = ult.recordset[0];
+  return pos && validCoords(pos.latitud, pos.longitud) ? { latitud: pos.latitud, longitud: pos.longitud } : null;
+}
 const esOtroDispositivo = (turno, dispositivo) => Boolean(turno && turno.dispositivo && turno.dispositivo !== dispositivo);
 const MSG_OTRO_DISPOSITIVO =
   'Su turno está activo en otro dispositivo. Este teléfono no registra ubicación: para continuar aquí, registre su salida en el otro dispositivo y vuelva a marcar su entrada.';
 
-const appNativaVista = new Map();   // usuarioId -> ms del último lote recibido de la app Android (sirve para saber si puede recibir alertas)
-// La app Android envía una vez por minuto: se la considera activa si envió en los últimos 3 minutos
-const appNativaActiva = (usuarioId, ventanaMs = 180_000) => Date.now() - (appNativaVista.get(usuarioId) || 0) < ventanaMs;
+const appNativaVista = new Map();   // usuarioId -> ms de la última consulta de avisos de la app Android (sirve para saber si puede recibir alertas)
+// La app Android consulta los avisos cada ~2 minutos (el sistema puede demorarla): se la considera activa si consultó en los últimos 8
+const appNativaActiva = (usuarioId, ventanaMs = 8 * 60_000) => Date.now() - (appNativaVista.get(usuarioId) || 0) < ventanaMs;
 
 // Emitir solo a administradores/supervisores conectados
 const emitStaff = (event, payload) => io.to('staff').emit(event, payload);
@@ -1844,7 +1874,7 @@ app.get('/api/dashboard/live', requireAuth(ROLES_STAFF), async (req, res) => {
     const result = await p.request().query(`
       SELECT
         u.id as usuario_id, u.codigo_empleado, u.nombre as nombre_usuario, u.cargo, u.telefono,
-        ${pushTablasListas ? 'CASE WHEN EXISTS (SELECT 1 FROM SuscripcionesPush sp WHERE sp.usuario_id = u.id) THEN 1 ELSE 0 END AS push_activo,' : ''}
+        ${pushTablasListas ? `CASE WHEN EXISTS (SELECT 1 FROM SuscripcionesPush sp WHERE sp.usuario_id = u.id) THEN 1 ELSE 0 END AS push_activo,` : ''}
         a.id as asistencia_id, a.hora_ingreso, CASE WHEN a.foto_ingreso_url IS NULL THEN 0 ELSE 1 END AS tiene_foto_ingreso, a.estado as estado_asistencia,
         uv.latitud, uv.longitud, uv.precision, uv.ultimo_ping, uv.dentro_de_estacion,
         ${bateriaColumnas ? 'uv.bateria, uv.cargando,' : ''}
@@ -2151,11 +2181,9 @@ app.post('/api/attendance/lunch/start', requireAuth(ROLES_WORKER), async (req, r
     const bio = consumeBioTicket(ticket, usuarioId, 'almuerzo_inicio');
     if (!bio) return res.status(403).json({ error: 'Verificación facial requerida o vencida. Repite el reconocimiento facial.' });
 
-    // El GPS sigue su curso con normalidad; como lugar del almuerzo se toma la última ubicación conocida
-    const ult = await p.request().input('u', sql.Int, usuarioId).input('aid', sql.Int, turno.id).query(
-      'SELECT latitud, longitud FROM UbicacionesEnVivo WHERE usuario_id = @u AND asistencia_id = @aid');
-    const pos = ult.recordset[0];
-    const tienePos = Boolean(pos && validCoords(pos.latitud, pos.longitud));
+    // Lugar del almuerzo: el GPS que envía la app al marcar
+    const pos = await ubicacionDeMarca(p, req.body, usuarioId, turno.id);
+    const tienePos = Boolean(pos);
 
     const r = await p.request()
       .input('a', sql.Int, turno.id)
@@ -2198,10 +2226,8 @@ app.post('/api/attendance/lunch/end', requireAuth(ROLES_WORKER), async (req, res
     const bio = consumeBioTicket(ticket, usuarioId, 'almuerzo_fin');
     if (!bio) return res.status(403).json({ error: 'Verificación facial requerida o vencida. Repite el reconocimiento facial.' });
 
-    const ult = await p.request().input('u', sql.Int, usuarioId).input('aid', sql.Int, turno.id).query(
-      'SELECT latitud, longitud FROM UbicacionesEnVivo WHERE usuario_id = @u AND asistencia_id = @aid');
-    const pos = ult.recordset[0];
-    const tienePos = Boolean(pos && validCoords(pos.latitud, pos.longitud));
+    const pos = await ubicacionDeMarca(p, req.body, usuarioId, turno.id);
+    const tienePos = Boolean(pos);
 
     const r = await p.request()
       .input('id', sql.Int, abierto.recordset[0].id)
@@ -2295,7 +2321,7 @@ app.post('/api/attendance/:id/force-checkout', requireAuth(ROLES_ADMIN), async (
     const asistencia = sinFotos(r.recordset[0]);
     console.log(`🛑 [SALIDA FORZADA] ${admin} cerró el turno ${id} de ${codigoTrabajador} ${nombre}: ${motivo}`);
     emitStaff('attendance_event', { tipo: 'CHECK_OUT', forzada: true, usuarioId, asistencia, fecha: new Date().toISOString() });
-    // Si el trabajador tiene la app abierta, se entera al instante (el servicio de GPS se detiene solo en su siguiente envío)
+    // Si el trabajador tiene la app abierta, se entera al instante; el servicio de avisos del celular se detiene solo en su siguiente consulta
     io.to(`user:${usuarioId}`).emit('turno_cerrado', { forzada: true, fecha: new Date().toISOString() });
 
     res.json({ exito: true, trabajador: nombre, asistencia });
@@ -2326,7 +2352,7 @@ app.post('/api/location/track-token', requireAuth(ROLES_WORKER), async (req, res
 
 // Recibe un LOTE de puntos GPS del servicio nativo. Cada punto trae su hora real de captura, así un punto
 // guardado sin internet y enviado después queda en el momento correcto del recorrido.
-// Alertas del supervisor que la app Android aún no mostró: viajan en la respuesta de cada lote (cada ~15 s).
+// Alertas de la oficina que la app Android aún no mostró: se entregan en cada consulta de avisos.
 // "ultima" es la última alerta que la app ya mostró; solo se entregan alertas sin leer y de los últimos 15 min.
 async function alertasParaApp(p, usuarioId, ultima) {
   if (!pushTablasListas) return [];
@@ -2336,6 +2362,29 @@ async function alertasParaApp(p, usuarioId, ultima) {
             ORDER BY id ASC`);
   return r.recordset.map((a) => ({ id: a.id, mensaje: a.mensaje }));
 }
+
+// La app Android consulta cada ~2 minutos si hay avisos (alertas y recordatorios de la oficina) mientras dura el turno.
+// No lleva ubicación: solo el token del turno y la última alerta que ya mostró. Si el turno terminó (p. ej. salida
+// forzada por un administrador), responde SIN_TURNO y el servicio del celular se detiene avisando al trabajador.
+app.get('/api/avisos', requireTrackAuth, async (req, res) => {
+  try {
+    const usuarioId = req.user.id;
+    const p = await getPool();
+    const turno = await turnoActivoDe(p, usuarioId);
+    if (!turno || turno.id !== req.trackAsistenciaId) {
+      return res.status(403).json({ error: 'El turno ya no está activo', codigo: 'SIN_TURNO' });
+    }
+    if (esOtroDispositivo(turno, req.trackDispositivo)) {
+      return res.status(403).json({ error: MSG_OTRO_DISPOSITIVO, codigo: 'OTRO_DISPOSITIVO' });
+    }
+    appNativaVista.set(usuarioId, Date.now());
+    const ultima = Number.parseInt(req.query.ultima, 10);
+    const alertas = await alertasParaApp(p, usuarioId, Number.isInteger(ultima) && ultima >= 0 ? ultima : 0).catch(() => []);
+    res.json({ exito: true, alertas });
+  } catch (err) {
+    fail(res, err);
+  }
+});
 
 const BATCH_MAX_PUNTOS = 200;
 const BATCH_MAX_ANTIGUEDAD_MS = 12 * 3600 * 1000;
@@ -2390,100 +2439,9 @@ app.post('/api/location/batch', requireTrackAuth, async (req, res) => {
     const ultimaAlerta = Number.isInteger(req.body?.ultimaAlerta) && req.body.ultimaAlerta >= 0 ? req.body.ultimaAlerta : 0;
     const alertas = await alertasParaApp(p, usuarioId, ultimaAlerta).catch(() => []);
 
-    if (validos.length === 0) {
-      if (imprecisos > 0) gpsImprecisos.set(usuarioId, { t: ahora, precision: ultimaImprecision });
-      return res.json({ exito: true, guardados: 0, imprecisos, invalidos, omitidos: 0, alertas });
-    }
-    gpsImprecisos.delete(usuarioId);
-
-    // Se descartan los casi idénticos al punto anterior (menos de 5 s y 10 m), igual que en /api/location/ping
-    const previoServidor = lastPings.get(usuarioId);
-    let ref = previoServidor ? { t: previoServidor.t, lat: previoServidor.lat, lng: previoServidor.lng } : null;
-    const aGuardar = [];
-    let omitidos = 0;
-    for (const pt of validos) {
-      if (
-        ref &&
-        Math.abs(pt.capturadoEn - ref.t) < PING_MIN_GAP_MS &&
-        calcularDistanciaMetros(ref.lat, ref.lng, pt.latitud, pt.longitud) < PING_MIN_MOVE_METERS
-      ) {
-        omitidos++;
-        continue;
-      }
-      aGuardar.push(pt);
-      ref = { t: pt.capturadoEn, lat: pt.latitud, lng: pt.longitud };
-    }
-
-    // Estación de cada punto (las estaciones están en caché, no hay consulta por punto)
-    for (const pt of aGuardar) pt.geo = await detectarEstacionTrabajo(pt.latitud, pt.longitud);
-
-    const TAM = 50; // 50 puntos por consulta: sin acercarse al límite de parámetros de SQL Server
-    for (let i = 0; i < aGuardar.length; i += TAM) {
-      const trozo = aGuardar.slice(i, i + TAM);
-      const rq = p.request().input('usuarioId', sql.Int, usuarioId).input('asistId', sql.Int, asistenciaId);
-      const filas = trozo.map((pt, k) => {
-        rq.input(`lat${k}`, sql.Float, pt.latitud)
-          .input(`lng${k}`, sql.Float, pt.longitud)
-          .input(`acc${k}`, sql.Float, pt.precision)
-          .input(`est${k}`, sql.Int, pt.geo.estacionId)
-          .input(`seg${k}`, sql.Int, Math.max(0, Math.round((ahora - pt.capturadoEn) / 1000)));
-        if (bateriaColumnas) rq.input(`bat${k}`, sql.TinyInt, pt.bat).input(`chg${k}`, sql.Bit, pt.chg);
-        return `(@usuarioId, @asistId, @lat${k}, @lng${k}, @acc${k}, @est${k}, DATEADD(SECOND, -@seg${k}, GETDATE())${
-          bateriaColumnas ? `, @bat${k}, @chg${k}` : ''
-        })`;
-      });
-      await rq.query(
-        `INSERT INTO HistorialUbicaciones (usuario_id, asistencia_id, latitud, longitud, precision, estacion_id, fecha_registro${
-          bateriaColumnas ? ', bateria, cargando' : ''
-        }) VALUES ${filas.join(', ')}`
-      );
-    }
-
-    // La ubicación "en vivo" es la del último punto, y solo si es más reciente que la que ya hay
-    // (un lote atrasado no debe pisar un punto más nuevo enviado por la web)
-    const ultimo = aGuardar[aGuardar.length - 1];
-    if (ultimo) {
-      await p.request()
-        .input('usuarioId', sql.Int, usuarioId)
-        .input('asistId', sql.Int, asistenciaId)
-        .input('lat', sql.Float, ultimo.latitud)
-        .input('lng', sql.Float, ultimo.longitud)
-        .input('acc', sql.Float, ultimo.precision)
-        .input('vel', sql.Float, optNum(ultimo.velocidad))
-        .input('rumbo', sql.Float, optNum(ultimo.rumbo))
-        .input('estId', sql.Int, ultimo.geo.estacionId)
-        .input('dentro', sql.Bit, ultimo.geo.dentroDeEstacion ? 1 : 0)
-        .input('seg', sql.Int, Math.max(0, Math.round((ahora - ultimo.capturadoEn) / 1000)))
-        .input('bat', sql.TinyInt, ultimo.bat)
-        .input('chg', sql.Bit, ultimo.chg)
-        .query(`
-          UPDATE UbicacionesEnVivo
-          SET asistencia_id = @asistId, latitud = @lat, longitud = @lng, precision = @acc,
-              velocidad = @vel, rumbo = @rumbo, estacion_actual_id = @estId,
-              ${bateriaColumnas ? 'bateria = COALESCE(@bat, bateria), cargando = COALESCE(@chg, cargando),' : ''}
-              dentro_de_estacion = @dentro, activo = 1, ultimo_ping = DATEADD(SECOND, -@seg, GETDATE())
-          WHERE usuario_id = @usuarioId
-            AND (ultimo_ping IS NULL OR ultimo_ping <= DATEADD(SECOND, -@seg, GETDATE()));
-        `);
-
-      lastPings.set(usuarioId, { t: ultimo.capturadoEn, lat: ultimo.latitud, lng: ultimo.longitud, geo: ultimo.geo });
-      emitStaff('location_ping', {
-        usuarioId,
-        asistenciaId,
-        latitud: ultimo.latitud,
-        longitud: ultimo.longitud,
-        precision: ultimo.precision,
-        estacion: ultimo.geo.estacion,
-        dentroDeEstacion: ultimo.geo.dentroDeEstacion,
-        distanciaMetros: ultimo.geo.distanciaMetros,
-        fecha: new Date(ultimo.capturadoEn).toISOString(),
-        origen: 'app-android',
-        bateria: ultimo.bat,
-        cargando: ultimo.chg === null ? null : ultimo.chg === 1,
-      });
-    }
-
-    res.json({ exito: true, guardados: aGuardar.length, omitidos, imprecisos, invalidos, geocerca: ultimo?.geo, alertas });
+    // La ubicación solo se guarda al marcar entrada, almuerzo y salida (app 1.0.10 o posterior). Las apps anteriores que aún
+    // rastrean se atienden (alertas y cierre de turno) pero sus puntos se descartan: ya no se guarda ningún recorrido.
+    return res.json({ exito: true, guardados: 0, omitidos: validos.length, imprecisos, invalidos, alertas });
   } catch (err) {
     fail(res, err);
   }
@@ -2501,221 +2459,22 @@ const permisoQuitadoDesde = new Map();
 const EVENTOS_CELULAR = ['apagado', 'encendido', 'permiso_quitado', 'permiso_ok'];
 const gpsEventosVistos = new Map(); // "usuario:tipo:t" -> ms (evita registrar dos veces un aviso reenviado)
 
-// El servicio nativo avisa cuando el trabajador apaga o vuelve a encender la ubicación del celular. Cada aviso trae su
-// hora real (puede llegar tarde si el celular estaba sin internet) y queda en la auditoría para el administrador.
+// Las apps anteriores a la 1.0.10 todavía avisan cuando el trabajador apaga la ubicación o quita un permiso. Como ya no se
+// rastrea, esos avisos no tienen sentido: se aceptan para que el celular los dé por enviados, pero no se registran.
 const GPS_EVENTOS_MAX = 20;
 app.post('/api/location/gps-evento', requireTrackAuth, async (req, res) => {
-  try {
-    const eventos = req.body?.eventos;
-    if (!Array.isArray(eventos) || eventos.length === 0 || eventos.length > GPS_EVENTOS_MAX) {
-      return res.status(400).json({ error: `Se esperan entre 1 y ${GPS_EVENTOS_MAX} eventos` });
-    }
-    const usuarioId = req.user.id;
-    const p = await getPool();
-    const turno = await turnoActivoDe(p, usuarioId);
-    if (!turno || turno.id !== req.trackAsistenciaId) {
-      return res.status(403).json({ error: 'El turno de este rastreo ya no está activo', codigo: 'SIN_TURNO' });
-    }
-    if (esOtroDispositivo(turno, req.trackDispositivo)) {
-      return res.status(403).json({ error: MSG_OTRO_DISPOSITIVO, codigo: 'OTRO_DISPOSITIVO' });
-    }
-    appNativaVista.set(usuarioId, Date.now());
-
-    const ahora = Date.now();
-    const validos = eventos
-      .filter((e) => e && EVENTOS_CELULAR.includes(e.tipo) && isNum(e.t) && e.t <= ahora + 60_000 && ahora - e.t <= BATCH_MAX_ANTIGUEDAD_MS)
-      .sort((a, b) => a.t - b.t);
-    for (const [k, t] of gpsEventosVistos) if (ahora - t > 24 * 3600 * 1000) gpsEventosVistos.delete(k);
-
-    let registrados = 0;
-    for (const ev of validos) {
-      const clave = `${usuarioId}:${ev.tipo}:${Math.round(ev.t)}`;
-      if (gpsEventosVistos.has(clave)) continue;
-      const seg = Math.max(0, Math.round((ahora - ev.t) / 1000));
-      let ok;
-      if (ev.tipo === 'apagado') {
-        ok = await registrarFraude({
-          usuarioId,
-          tipoEvento: 'GPS_APAGADO',
-          similitud: 0,
-          notas: `Apagó la ubicación del celular a las ${horaNegocio(ev.t)} durante el turno.`,
-          segundosAtras: seg,
-        });
-        if (ok) gpsApagadoDesde.set(usuarioId, ev.t);
-      } else if (ev.tipo === 'permiso_quitado') {
-        ok = await registrarFraude({
-          usuarioId,
-          tipoEvento: 'PERMISO_UBICACION',
-          similitud: 0,
-          notas: `Su celular ya no permite la ubicación "todo el tiempo" y precisa (detectado a las ${horaNegocio(ev.t)}). Mientras siga así puede no registrarse su recorrido.`,
-          segundosAtras: seg,
-        });
-        if (ok) permisoQuitadoDesde.set(usuarioId, ev.t);
-      } else if (ev.tipo === 'permiso_ok') {
-        const desde = isNum(ev.desde) && ev.desde < ev.t ? ev.desde : null;
-        ok = await registrarFraude({
-          usuarioId,
-          tipoEvento: 'PERMISO_RESTABLECIDO',
-          similitud: 0,
-          notas: desde
-            ? `Restableció el permiso de ubicación a las ${horaNegocio(ev.t)}. Estuvo sin él ${textoDuracion((ev.t - desde) / 1000)} (desde las ${horaNegocio(desde)}).`
-            : `Restableció el permiso de ubicación a las ${horaNegocio(ev.t)}.`,
-          segundosAtras: seg,
-        });
-        if (ok) permisoQuitadoDesde.delete(usuarioId);
-      } else {
-        const desde = isNum(ev.desde) && ev.desde < ev.t ? ev.desde : null;
-        ok = await registrarFraude({
-          usuarioId,
-          tipoEvento: 'GPS_REACTIVADO',
-          similitud: 0,
-          notas: desde
-            ? `Volvió a activar la ubicación a las ${horaNegocio(ev.t)}. Estuvo apagada ${textoDuracion((ev.t - desde) / 1000)} (desde las ${horaNegocio(desde)}).`
-            : `Volvió a activar la ubicación a las ${horaNegocio(ev.t)}.`,
-          segundosAtras: seg,
-        });
-        if (ok) gpsApagadoDesde.delete(usuarioId);
-      }
-      // Si no se pudo guardar, el celular conserva el aviso y lo reintenta
-      if (!ok) return res.status(500).json({ error: 'No se pudo registrar el evento' });
-      gpsEventosVistos.set(clave, ahora);
-      registrados++;
-    }
-    res.json({ exito: true, registrados });
-  } catch (err) {
-    fail(res, err);
+  const eventos = req.body?.eventos;
+  if (!Array.isArray(eventos) || eventos.length === 0 || eventos.length > GPS_EVENTOS_MAX) {
+    return res.status(400).json({ error: `Se esperan entre 1 y ${GPS_EVENTOS_MAX} eventos` });
   }
+  res.json({ exito: true, registrados: 0 });
 });
 
-// Aviso al administrador cuando un trabajador en turno lleva SIN_SENAL_ALERTA_MIN minutos sin enviar ubicación
-// (sin internet, app cerrada, celular apagado o ubicación apagada sin conexión). Una sola alerta por interrupción.
-// Si el celular ya avisó que la ubicación está apagada, esa alerta ya existe y no se repite aquí.
-async function revisarSinSenal() {
-  const min = Math.round(config.sinSenalAlertaMin);
-  if (!(min >= 2)) return;
-  try {
-    const p = await getPool();
-    const r = await p.request().input('min', sql.Int, min).query(`
-      SELECT a.usuario_id, x.desde, DATEDIFF(SECOND, x.desde, GETDATE()) AS seg
-      FROM RegistroAsistencia a
-      LEFT JOIN UbicacionesEnVivo uv ON uv.usuario_id = a.usuario_id
-      CROSS APPLY (SELECT CASE WHEN uv.ultimo_ping > a.hora_ingreso THEN uv.ultimo_ping ELSE a.hora_ingreso END AS desde) x
-      WHERE a.estado = 'activo'
-        AND x.desde < DATEADD(MINUTE, -@min, GETDATE())
-        AND NOT EXISTS (
-          SELECT 1 FROM AuditoriaFraudeFacial f
-          WHERE f.usuario_id = a.usuario_id AND f.tipo_evento = 'SIN_SENAL_GPS' AND f.fecha_intento >= x.desde
-        )
-    `);
-    for (const fila of r.recordset) {
-      const apagado = gpsApagadoDesde.get(fila.usuario_id);
-      const inicio = Date.now() - fila.seg * 1000;
-      if (apagado && apagado >= inicio - 120_000) continue; // ya se avisó: apagó la ubicación
-      const sinPermiso = permisoQuitadoDesde.get(fila.usuario_id);
-      if (sinPermiso && sinPermiso >= inicio - 120_000) continue; // ya se avisó: quitó el permiso
-      await registrarFraude({
-        usuarioId: fila.usuario_id,
-        tipoEvento: 'SIN_SENAL_GPS',
-        similitud: 0,
-        notas: `Sin recibir ubicación desde las ${horaNegocio(inicio)} (${textoDuracion(fila.seg)}). Posibles causas: sin internet, app cerrada, celular apagado o ubicación apagada sin conexión.`,
-      });
-    }
-    for (const mapa of [gpsApagadoDesde, permisoQuitadoDesde]) for (const [uid, t] of mapa) if (Date.now() - t > 24 * 3600 * 1000) mapa.delete(uid);
-  } catch (err) {
-    console.error('Error al revisar trabajadores sin señal:', err.message);
-  }
-}
-if (config.sinSenalAlertaMin > 0 && config.sinSenalAlertaMin < 2) {
-  console.warn('⚠️ SIN_SENAL_ALERTA_MIN debe ser al menos 2 minutos; el aviso de falta de señal queda desactivado.');
-}
-if (config.sinSenalAlertaMin >= 2) setInterval(revisarSinSenal, 60 * 1000).unref();
+// (Sin rastreo continuo ya no se avisa de falta de señal: la ubicación solo se guarda al marcar.)
 
-app.post('/api/location/ping', requireAuth(ROLES_WORKER), async (req, res) => {
-  try {
-    const { latitud, longitud, precision, velocidad, rumbo, antiguedadMs } = req.body || {};
-    const usuarioId = req.user.id;
-    if (!validCoords(latitud, longitud) || !isNum(precision)) return res.status(400).json({ error: 'Parámetros incompletos' });
-
-    // Solo el dispositivo que marcó la entrada puede enviar la ubicación del turno (evita mezclar dos celulares)
-    const turnoPing = await turnoActivoDe(await getPool(), usuarioId);
-    if (esOtroDispositivo(turnoPing, dispositivoDe(req))) {
-      return res.status(409).json({ error: MSG_OTRO_DISPOSITIVO, codigo: 'OTRO_DISPOSITIVO' });
-    }
-
-    // Un punto impreciso (o viejo) no se guarda: dejaría al trabajador "ubicado" donde no está
-    if (precision > config.gpsMaxPrecisionPing || (isNum(antiguedadMs) && antiguedadMs > config.gpsMaxAgeMs)) {
-      gpsImprecisos.set(usuarioId, { t: Date.now(), precision });
-      return res.json({
-        exito: true,
-        omitido: true,
-        imprecisa: true,
-        precision: Math.round(precision),
-        maxima: config.gpsMaxPrecisionPing,
-        geocerca: lastPings.get(usuarioId)?.geo,
-      });
-    }
-    gpsImprecisos.delete(usuarioId);
-
-    // Punto demasiado reciente y casi en el mismo lugar: no se guarda (responde con el último resultado)
-    const previo = lastPings.get(usuarioId);
-    if (
-      previo &&
-      Date.now() - previo.t < PING_MIN_GAP_MS &&
-      calcularDistanciaMetros(previo.lat, previo.lng, latitud, longitud) < PING_MIN_MOVE_METERS
-    ) {
-      return res.json({ exito: true, omitido: true, geocerca: previo.geo });
-    }
-
-    const p = await getPool();
-    const resActivo = await p.request().input('usuarioId', sql.Int, usuarioId)
-      .query("SELECT id FROM RegistroAsistencia WHERE usuario_id = @usuarioId AND estado = 'activo'");
-    if (resActivo.recordset.length === 0) {
-      lastPings.delete(usuarioId);
-      return res.status(403).json({ error: 'El rastreo solo está permitido durante un turno activo' });
-    }
-
-    const asistenciaId = resActivo.recordset[0].id;
-    const geo = await detectarEstacionTrabajo(latitud, longitud);
-
-    await p.request()
-      .input('usuarioId', sql.Int, usuarioId)
-      .input('asistId', sql.Int, asistenciaId)
-      .input('lat', sql.Float, latitud)
-      .input('lng', sql.Float, longitud)
-      .input('acc', sql.Float, optNum(precision))
-      .input('vel', sql.Float, optNum(velocidad))
-      .input('rumbo', sql.Float, optNum(rumbo))
-      .input('estId', sql.Int, geo.estacionId)
-      .input('dentro', sql.Bit, geo.dentroDeEstacion ? 1 : 0)
-      .query(`
-        UPDATE UbicacionesEnVivo
-        SET asistencia_id = @asistId, latitud = @lat, longitud = @lng, precision = @acc,
-            velocidad = @vel, rumbo = @rumbo, estacion_actual_id = @estId,
-            dentro_de_estacion = @dentro, activo = 1, ultimo_ping = GETDATE()
-        WHERE usuario_id = @usuarioId;
-
-        INSERT INTO HistorialUbicaciones (usuario_id, asistencia_id, latitud, longitud, precision, estacion_id)
-        VALUES (@usuarioId, @asistId, @lat, @lng, @acc, @estId);
-      `);
-
-    lastPings.set(usuarioId, { t: Date.now(), lat: latitud, lng: longitud, geo });
-
-    emitStaff('location_ping', {
-      usuarioId,
-      asistenciaId,
-      latitud,
-      longitud,
-      precision: optNum(precision),
-      estacion: geo.estacion,
-      dentroDeEstacion: geo.dentroDeEstacion,
-      distanciaMetros: geo.distanciaMetros,
-      fecha: new Date().toISOString(),
-    });
-
-    res.json({ exito: true, geocerca: geo });
-  } catch (err) {
-    fail(res, err);
-  }
+// La web ya no guarda recorrido: la ubicación solo se registra al marcar. Se responde para no romper clientes antiguos.
+app.post('/api/location/ping', requireAuth(ROLES_WORKER), (req, res) => {
+  res.json({ exito: true, omitido: true });
 });
 
 // ----------------- HISTORIALES (administración) -----------------
@@ -2930,7 +2689,7 @@ app.post('/api/push/unsubscribe', requireAuth(ROLES_WORKER), async (req, res) =>
 });
 
 // Entrega una alerta ya registrada en AlertasEnviadas: notificación push a sus navegadores y aviso dentro de la app
-// abierta. La app Android la recibe además en la respuesta de su siguiente envío de ubicación.
+// abierta. La app instalada la recibe en su siguiente consulta de avisos (GET /api/avisos).
 async function entregarAlerta(p, { alertaId, usuarioId, mensaje, titulo, tag, ttl }) {
   const subs = pushConfigurado
     ? (await p.request().input('u', sql.Int, usuarioId)
@@ -3052,7 +2811,8 @@ app.post('/api/push/alertas/:id/leida', requireAuth(ROLES_WORKER), async (req, r
 });
 
 // Recorrido de un turno: todos los puntos GPS guardados entre la entrada y la salida (o hasta ahora, si sigue activo)
-app.get('/api/attendance/:id/route', requireAuth(ROLES_STAFF), async (req, res) => {
+// Ubicaciones guardadas en un turno: solo las de cada marcación (entrada, almuerzo y salida). No hay recorrido.
+app.get('/api/attendance/:id/marcaciones', requireAuth(ROLES_STAFF), async (req, res) => {
   try {
     const id = Number.parseInt(req.params.id, 10);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Solicitud inválida' });
@@ -3061,43 +2821,53 @@ app.get('/api/attendance/:id/route', requireAuth(ROLES_STAFF), async (req, res) 
     const turno = await p.request().input('id', sql.Int, id).query(`
       SELECT a.id, a.usuario_id, u.nombre AS nombre_usuario, u.codigo_empleado, u.cargo,
              a.hora_ingreso, a.hora_salida, a.estado,
-             a.latitud_ingreso, a.longitud_ingreso, a.latitud_salida, a.longitud_salida
+             a.latitud_ingreso, a.longitud_ingreso, a.precision_ingreso,
+             a.latitud_salida, a.longitud_salida, a.precision_salida
       FROM RegistroAsistencia a JOIN Usuarios u ON u.id = a.usuario_id
       WHERE a.id = @id`);
     if (!turno.recordset.length) return res.status(404).json({ error: 'Turno no encontrado' });
-
-    // Un turno de 8 h a un punto cada 15 s son ~1 900 puntos; el tope evita respuestas enormes ante datos anómalos
-    const puntos = await p.request().input('id', sql.Int, id).query(`
-      SELECT TOP (20000) latitud, longitud, precision, estacion_id, fecha_registro${bateriaColumnas ? ', bateria, cargando' : ''}
-      FROM HistorialUbicaciones
-      WHERE asistencia_id = @id
-      ORDER BY fecha_registro ASC, id ASC`);
-    const reloj = await p.request().query('SELECT GETDATE() AS ahora');
+    const t = turno.recordset[0];
 
     let almuerzos = [];
     if (almuerzoTabla) {
-      const al = await p.request().input('id', sql.Int, id).query(`
-        SELECT id, inicio_en, fin_en, cierre,
-               CASE WHEN foto_inicio_url IS NULL THEN 0 ELSE 1 END AS foto_inicio,
-               CASE WHEN foto_fin_url IS NULL THEN 0 ELSE 1 END AS foto_fin
-        FROM AlmuerzosTurno WHERE asistencia_id = @id ORDER BY id ASC`);
-      almuerzos = al.recordset;
+      almuerzos = (await p.request().input('id', sql.Int, id).query(`
+        SELECT id, inicio_en, fin_en, cierre, latitud_inicio, longitud_inicio, latitud_fin, longitud_fin
+        FROM AlmuerzosTurno WHERE asistencia_id = @id ORDER BY id ASC`)).recordset;
     }
 
+    const marcas = [];
+    const agregar = async (tipo, fecha, lat, lng, precision, nota) => {
+      if (!fecha) return;
+      const conUbicacion = validCoords(lat, lng);
+      const geo = conUbicacion ? await detectarEstacionTrabajo(lat, lng) : null;
+      marcas.push({
+        tipo,
+        fecha,
+        lat: conUbicacion ? lat : null,
+        lng: conUbicacion ? lng : null,
+        precision: optNum(precision),
+        estacion: geo?.estacion ? { id: geo.estacion.id, nombre: geo.estacion.nombre, codigo: geo.estacion.codigo } : null,
+        dentroDeEstacion: geo ? geo.dentroDeEstacion : null,
+        distanciaMetros: geo ? geo.distanciaMetros : null,
+        nota: nota || null,
+      });
+    };
+    await agregar('entrada', t.hora_ingreso, t.latitud_ingreso, t.longitud_ingreso, t.precision_ingreso);
+    for (const al of almuerzos) {
+      await agregar('almuerzo_inicio', al.inicio_en, al.latitud_inicio, al.longitud_inicio, null);
+      await agregar('almuerzo_fin', al.fin_en, al.latitud_fin, al.longitud_fin, null, al.cierre && al.cierre !== 'trabajador' ? `Cerrado por ${al.cierre}` : null);
+    }
+    await agregar('salida', t.hora_salida, t.latitud_salida, t.longitud_salida, t.precision_salida);
+    marcas.sort((x, y) => new Date(x.fecha) - new Date(y.fecha));
+
+    const reloj = await p.request().query('SELECT GETDATE() AS ahora');
     res.json({
       ahora: reloj.recordset[0].ahora,
-      almuerzoMinutos: config.almuerzoMinutos,
-      almuerzos,
-      asistencia: turno.recordset[0],
-      puntos: puntos.recordset.map((r) => ({
-        lat: r.latitud,
-        lng: r.longitud,
-        precision: r.precision,
-        estacionId: r.estacion_id,
-        fecha: r.fecha_registro,
-        bateria: r.bateria ?? null,
-        cargando: r.cargando === null || r.cargando === undefined ? null : Boolean(r.cargando),
-      })),
+      asistencia: {
+        id: t.id, usuario_id: t.usuario_id, nombre_usuario: t.nombre_usuario, codigo_empleado: t.codigo_empleado, cargo: t.cargo,
+        hora_ingreso: t.hora_ingreso, hora_salida: t.hora_salida, estado: t.estado,
+      },
+      marcaciones: marcas,
     });
   } catch (err) {
     fail(res, err);

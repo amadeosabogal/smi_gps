@@ -389,7 +389,7 @@ export function sqlAprobar(tipo, { dispositivo, almuerzo }) {
       IF EXISTS (SELECT 1 FROM AlmuerzosTurno WHERE asistencia_id = @a AND fin_en IS NULL) ${salir('YA_EN_ALMUERZO')}
       IF (SELECT COUNT(*) FROM AlmuerzosTurno WHERE asistencia_id = @a) >= @max ${salir('ALMUERZO_YA_USADO')}
       INSERT INTO AlmuerzosTurno (asistencia_id, usuario_id, inicio_en, similitud_inicio, foto_inicio_url, latitud_inicio, longitud_inicio)
-      SELECT @a, s.usuario_id, s.creada_en, s.similitud, s.foto_solicitud_url, v.latitud, v.longitud
+      SELECT @a, s.usuario_id, s.creada_en, s.similitud, s.foto_solicitud_url, COALESCE(s.latitud, v.latitud), COALESCE(s.longitud, v.longitud)
         FROM SolicitudesMarcacion s
         LEFT JOIN UbicacionesEnVivo v ON v.usuario_id = s.usuario_id AND v.asistencia_id = @a
        WHERE s.id = @id;`,
@@ -397,7 +397,7 @@ export function sqlAprobar(tipo, { dispositivo, almuerzo }) {
       SELECT @a = id FROM RegistroAsistencia WITH (UPDLOCK) WHERE usuario_id = @u AND estado = 'activo';
       IF @a IS NULL ${salir('SIN_TURNO')}
       UPDATE x SET fin_en = @hora, similitud_fin = s.similitud, foto_fin_url = s.foto_solicitud_url,
-             latitud_fin = v.latitud, longitud_fin = v.longitud, cierre = 'trabajador'
+             latitud_fin = COALESCE(s.latitud, v.latitud), longitud_fin = COALESCE(s.longitud, v.longitud), cierre = 'trabajador'
         FROM AlmuerzosTurno x
         JOIN SolicitudesMarcacion s ON s.id = @id
         LEFT JOIN UbicacionesEnVivo v ON v.usuario_id = s.usuario_id AND v.asistencia_id = @a

@@ -110,7 +110,7 @@ Límites que conviene saber:
 - **Durante el turno:** los puntos con precisión peor a ±100 m se descartan (no se guardan) y el trabajador ve el aviso. En el panel se ve la antigüedad de la última señal ("Sin señal GPS desde hace N min") y los trabajadores con GPS impreciso.
 - **Límite de las aplicaciones web (PWA):** el navegador **deja de entregar el GPS cuando la pantalla se apaga o la app pasa a segundo plano**. La app mantiene la pantalla encendida durante el turno y avisa al trabajador, pero si bloquea el teléfono o cambia de aplicación el seguimiento se detiene (en iPhone es más estricto). Para seguimiento continuo en un vehículo hace falta una app nativa con servicio en segundo plano (el proyecto ya incluye Capacitor).
 
-### App Android (rastreo con la pantalla apagada)
+### App Android (rastreo con la pantalla apagada) — **reemplazado en la 1.0.10 (ver «Ubicación solo al marcar»)**
 La app nativa es la misma interfaz dentro de Capacitor, más un **servicio en primer plano** (`client/android/.../TrackerService.java`) que captura el GPS y lo envía **por sí mismo** al servidor, sin depender del navegador. Sigue funcionando con la pantalla apagada, con la app cerrada y en modo de ahorro (Doze); si no hay internet, guarda los puntos en el teléfono y los envía después con su hora real; si el celular se reinicia en medio del turno, lo retoma.
 
 Cómo se conecta con el servidor:
@@ -128,7 +128,7 @@ JAVA_HOME="C:/Program Files/Android/Android Studio/jbr" ./gradlew assembleDebug 
 ```
 Cada trabajador debe conceder en el celular: ubicación precisa, **"Permitir todo el tiempo"**, notificaciones y batería "sin restricciones" (la app los guía paso a paso antes de la primera entrada). Xiaomi/Redmi/POCO además necesitan "Inicio automático".
 
-**Alertas del supervisor en la app Android:** viajan en la respuesta de cada envío de ubicación (cada ~15 s; desde la app 1.0.8, cerca de un minuto). El servicio las muestra como notificación del sistema (suena y vibra, también con la pantalla apagada). Al tocarla, la app abre la alerta y la marca como leída. Una alerta sin leer se entrega durante 15 minutos; si el celular no tiene internet en ese momento, la recibe al reconectar. No usa Firebase.
+**Alertas del supervisor en la app Android (hasta la 1.0.9):** viajaban en la respuesta de cada envío de ubicación (cada ~15 s; desde la app 1.0.8, cerca de un minuto). El servicio las muestra como notificación del sistema (suena y vibra, también con la pantalla apagada). Al tocarla, la app abre la alerta y la marca como leída. Una alerta sin leer se entrega durante 15 minutos; si el celular no tiene internet en ese momento, la recibe al reconectar. No usa Firebase.
 
 **APK firmado (versión de entrega):**
 - La llave de firma está en `C:\Users\LENOVO\SMI-GPS-llave\` (`smi-gps.jks` + `claves.txt` con las contraseñas). **Respáldala en al menos dos lugares fuera de la computadora** (USB, gestor de contraseñas). Si se pierde, no se podrá actualizar la app: habría que desinstalarla y reinstalarla en todos los celulares. Nunca se sube a git (`client/android/.gitignore`).
@@ -225,7 +225,25 @@ En el panel, **Calendario y avisos → Recordatorios de marcación**, el adminis
 
 **Puesta en marcha:** primero en una base de pruebas (solo se ha probado con una base simulada). En producción: respaldo, `git pull`, `npm run migrate-recordatorios -- --dry-run`, luego sin `--dry-run` (requiere las tablas de `npm run migrate-push`), `cd client && npm run build`, `pm2 restart smi-gps` y guardar las horas en el panel.
 
-### Ahorro de batería (app Android 1.0.8)
+### Ubicación solo al marcar (app 1.0.10)
+La empresa pidió guardar la ubicación **únicamente cuando el trabajador marca** entrada, inicio y fin de almuerzo y salida. Ya no hay recorrido.
+- **App:** lee el GPS una vez en cada marcación (la entrada sigue exigiendo ±`GPS_MAX_ACCURACY_CHECKIN_M`; en almuerzo y salida, si no se logra una lectura buena se marca igual y queda "sin ubicación"). Ya no hay rastreo ni permiso "todo el tiempo": solo ubicación precisa **mientras se usa la app**, cámara y notificaciones. Durante el turno corre un servicio liviano de avisos (ver abajo).
+- **Servidor:** el almuerzo guarda el GPS que envía la app (`latitud_inicio/fin` de `AlmuerzosTurno`; no hace falta migración) y esa posición pasa a ser la "en vivo" del trabajador. `/api/location/batch`, `/ping` y `/gps-evento` siguen respondiendo para las apps anteriores, pero **descartan lo que reciben**. Ya no se generan las alertas `SIN_SENAL_GPS`, `GPS_APAGADO` ni `PERMISO_UBICACION` (`SIN_SENAL_ALERTA_MIN` no tiene efecto).
+- **Panel:** el mapa muestra la posición de la **última marcación**; **Ver marcaciones** (antes "Ver recorrido") abre un mapa con las marcaciones del turno y su estación; ya no hay batería ni "sin señal".
+- **Datos anteriores:** los puntos de recorridos viejos siguen en `HistorialUbicaciones` pero ya no se muestran. Borrarlos es **irreversible** y lo decide la empresa (`npm run purge-historial -- --days=N`, con respaldo antes; o `RETENCION_UBICACIONES_DIAS`).
+- **Aviso de privacidad:** el texto de la app ya no menciona rastreo ni batería.
+- **Compilar:** `versionCode 11` / `1.0.10`. Quita del APK los permisos de ubicación en segundo plano, servicio en primer plano, arranque y batería. En `version.json` pon `versionCode`/`minVersionCode`/`ingresoMinVersionCode` en **11** para que todos pasen a esta versión.
+
+**Avisos y recordatorios: servicio liviano (sin Firebase).** Se decidió no usar Firebase. Antes viajaban dentro de las respuestas del rastreo; ahora, durante el turno, la app Android deja un servicio en primer plano que **cada ~2 minutos pregunta al servidor si hay avisos** (`GET /api/avisos`, con el token del turno) y los muestra como notificación con sonido. No usa el GPS ni necesita cuentas ni claves.
+- **Retraso:** un aviso tarda unos minutos en llegar (hasta ~2 con el celular en uso; más si el celular lleva rato quieto con la pantalla apagada, porque Android atrasa las alarmas en reposo profundo; llegan antes si el trabajador está en movimiento o con el celular cargando). Las alertas se entregan si tienen menos de 15 minutos. Con la app cerrada a la fuerza (deslizada y detenida desde Ajustes) o sin internet no llegan hasta que vuelva la conexión o se abra la app.
+- **Notificación fija:** mientras dura el turno aparece una notificación discreta "Turno activo · Recibiendo avisos de la oficina" (canal `smi_avisos`, importancia baja). Se quita sola al marcar la salida.
+- **Salida forzada por un administrador:** el servicio lo detecta en su siguiente consulta, muestra "Su turno ha terminado…" y se detiene.
+- **Qué hace el servicio:** arranca al abrir la app con un turno activo (pide también el permiso de notificaciones), se renueva el token cada vez que se abre la app, vuelve a arrancar si el celular se reinicia y se detiene al marcar la salida, al cerrar sesión o si el servidor dice que el turno terminó. No se usa ningún permiso de batería: si el fabricante (Xiaomi, Samsung…) cierra la app en segundo plano, los avisos se retrasan hasta que se abra.
+- **Panel:** "push activo" de un trabajador es verdadero si tiene el navegador suscrito o si su app Android consultó avisos en los últimos 8 minutos.
+- iPhone: iOS no permite este servicio; los avisos solo podrían llegar con notificaciones push de Apple (APNs), que requieren la cuenta de Apple. Pendiente para la fase iPhone.
+- Orden de despliegue: servidor (pull, compilar la web, reiniciar; no hay migraciones nuevas) → compilar y probar el APK → subir el APK → `version.json`.
+
+### Ahorro de batería (app Android 1.0.8) — **reemplazado en la 1.0.10 (ver «Ubicación solo al marcar»)**
 - **Envíos agrupados:** el teléfono guarda cada punto con su hora y envía como mucho **una vez por minuto** (antes, uno por cada lectura, cada ~15 s). Se envía de inmediato al apagar o encender la ubicación, al empezar a moverse y antes de marcar la salida.
 - **Quieto:** tras **3 minutos** sin alejarse más de ~50 m (o más que el margen de error del GPS) pide **una lectura por minuto**, con la misma precisión. Apenas una lectura muestra movimiento vuelve a cada 15 s; esa detección puede tardar hasta un minuto, y en ese primer minuto el recorrido tiene menos detalle (`RitmoGps.java`).
 - **Efecto en el panel:** el mapa en vivo, las alertas y los recordatorios llegan con hasta ~1 minuto de retraso. "Sin señal" y los huecos del recorrido pasan de 90 s a **3 minutos** (también para las apps anteriores). El aviso en Alertas de fraude sigue en `SIN_SENAL_ALERTA_MIN` (5 min).
@@ -234,7 +252,7 @@ En el panel, **Calendario y avisos → Recordatorios de marcación**, el adminis
 
 **App en segundo plano (app 1.0.8, Android y iPhone):** fuera de la vista se detienen los cronómetros de la pantalla; durante un turno con el rastreo activo también se corta la conexión en vivo. El GPS y los envíos no cambian. Las alertas y recordatorios llegan como notificación del rastreo (hasta ~1 minuto); si el trabajador abre la app sin tocar la notificación, no ve el cartel dentro de la app. Ahorro **sin medir**; falta probarlo en un celular real (por ejemplo, enviar una alerta y forzar una salida con la app en segundo plano).
 
-### Pantalla de permisos (app Android 1.0.8)
+### Pantalla de permisos (app Android 1.0.8) — **reemplazado en la 1.0.10 (ver «Ubicación solo al marcar»)**
 Antes de la primera entrada aparece un **asistente**: el trabajador toca **Activar permisos** y la app pide un paso a la vez, con un dibujo de dónde tocar (`NativePermissionsModal.tsx`, `pasosPermisos.ts`).
 - Las ventanas de Android (ubicación precisa, notificaciones, batería) se abren solas al segundo y medio; para la ubicación encendida y **"Permitir todo el tiempo"** hay que tocar **Abrir ajustes**. Lo ya concedido se salta.
 - La batería es obligatoria solo en las marcas que cierran apps (si no, se puede saltar). Samsung y Xiaomi tienen un último paso opcional, que la app no puede comprobar.
@@ -246,7 +264,7 @@ Antes de la primera entrada aparece un **asistente**: el trabajador toca **Activ
 - El servidor rechaza (`403 SOLO_APP`) el ingreso y las acciones de trabajadores que lleguen desde un navegador, también desde una web ya guardada en el celular. La app (incluida la 1.0.7) y el rastreo nativo no se ven afectados. `TRABAJADOR_WEB=true` en `service/.env` vuelve a permitirlo.
 - **Antes de desplegar:** quien hoy marque desde el navegador (por ejemplo, con iPhone) se queda sin forma de marcar hasta instalar la app. La app de iPhone todavía no está publicada.
 
-### Permiso "todo el tiempo" quitado durante el turno (app 1.0.8, Android y iPhone)
+### Permiso "todo el tiempo" quitado durante el turno (app 1.0.8, Android y iPhone) — **reemplazado en la 1.0.10 (ver «Ubicación solo al marcar»)**
 Si durante un turno el teléfono deja de permitir la ubicación **"todo el tiempo"** (iPhone: **"Siempre"**) o la ubicación **precisa**, por ejemplo al elegir "solo mientras se usa la app":
 - La app muestra una pantalla que bloquea, con **Cambiar permiso**, **Abrir ajustes** y **Registrar salida** (la salida sí se puede marcar). Se cierra sola al corregirlo.
 - El teléfono avisa con una notificación y lo informa al servidor, que registra `PERMISO_UBICACION` y, al corregirlo, `PERMISO_RESTABLECIDO` en Alertas de fraude. La tarjeta del trabajador dice `Sin permiso "todo el tiempo"`.
@@ -275,14 +293,14 @@ En un día no laborable **toda la aplicación queda bloqueada** para los trabaja
 - **Puesta en marcha (una vez):** `npm run migrate-calendario` (crea `CalendarioDias`, `CalendarioExcepciones` y `CalendarioConfig`; con `--dry-run` solo simula) y `pm2 restart smi-gps`. **Sin las tablas el bloqueo NO funciona** (nadie queda bloqueado) y el servidor lo avisa en el arranque.
 - **Para ver la pantalla de bloqueo en el APK** hace falta la app 1.0.4; con una versión anterior el servidor igual rechaza el ingreso y el trabajador ve el mensaje del servidor en una alerta.
 
-### Batería del teléfono (app Android 1.0.2 o posterior)
+### Batería del teléfono (app Android 1.0.2 o posterior) — **reemplazado en la 1.0.10 (ver «Ubicación solo al marcar»)**
 Con cada punto GPS la app lee el porcentaje de batería y si el teléfono está conectado al cargador (lo entrega el sistema sin permisos ni gasto extra) y lo envía junto a la ubicación. Se ve en:
 - **Tarjeta de cada trabajador** (Personal en Turno): "62 %", en ámbar por debajo de 30 %, en rojo por debajo de 15 %, y en verde con "· cargando". Si además está "Sin señal GPS" y su última batería fue de 10 % o menos, el panel avisa que probablemente el teléfono se apagó.
 - **Visor de recorrido:** curva de batería del turno (franja verde = cargador conectado) y consumo medio por hora sin contar los tramos con cargador (solo si hubo al menos 30 min sin cargador).
 
 Puesta en marcha (una vez): `npm run migrate-bateria` (añade `bateria` y `cargando` a `HistorialUbicaciones` y `UbicacionesEnVivo`; son columnas NULL, se crean al instante; con `--dry-run` solo muestra qué haría) y `pm2 restart smi-gps`. Sin las columnas todo funciona como antes y el servidor lo avisa en el arranque. Las versiones anteriores de la app no envían batería: esos turnos muestran "Sin datos de batería". Los puntos guardados sin internet conservan la batería que tenían al capturarse. La versión web (PWA) no envía batería.
 
-### Ubicación apagada o sin señal durante el turno
+### Ubicación apagada o sin señal durante el turno — **reemplazado en la 1.0.10 (ver «Ubicación solo al marcar»)**
 Tres medidas, todas con alerta en **Alertas de fraude** (y aviso en pantalla al administrador conectado). **No necesitan migración**: reutilizan la tabla de alertas existente.
 - **Falta de señal (servidor, sirve con cualquier versión de la app y con la web):** cada minuto el servidor busca trabajadores en turno que llevan más de `SIN_SENAL_ALERTA_MIN` minutos (por defecto 5, mínimo 2, `0` = desactivado) sin enviar ubicación y crea una alerta **"Sin señal GPS en turno"** con la hora desde la que no hay datos. Una sola alerta por interrupción. Causas posibles: sin internet, app cerrada, celular apagado o ubicación apagada sin conexión.
 - **Ubicación apagada (app Android 1.0.7 o posterior):** el servicio detecta al instante que el trabajador apaga la ubicación del celular y registra **"Apagó la ubicación (GPS)"** y, al volver a encenderla, **"Reactivó la ubicación (GPS)"** con cuánto tiempo estuvo apagada. Si en ese momento no hay internet, el aviso se guarda en el celular y se envía al volver la conexión con su hora real. Cuando el celular ya avisó que apagó la ubicación, no se repite la alerta de falta de señal.
@@ -306,7 +324,7 @@ Cada cliente tiene su propia instalación, así que su plan se fija en su `servi
 ### Salida forzada por un administrador
 En **Personal en Turno** (y en el historial, en los turnos activos) el administrador tiene el botón **Forzar salida**: cierra el turno **sin verificación facial ni foto**, con la hora actual y la última ubicación conocida del trabajador. Pide un motivo obligatorio (3 a 200 caracteres) que queda en `RegistroAsistencia.notas` como `SALIDA FORZADA por <código> <nombre>: <motivo>`; el historial la marca con la etiqueta "Forzada". Solo el rol `administrador` puede hacerlo (no los supervisores) y no se puede deshacer. Si el trabajador tiene la app abierta se entera al instante; la app Android además muestra una notificación y detiene su servicio de GPS en el siguiente envío (hasta ~15 s; desde la app 1.0.8, cerca de un minuto).
 
-### Recorrido de un turno (panel de administración)
+### Recorrido de un turno (panel de administración) — **reemplazado en la 1.0.10 (ver «Ubicación solo al marcar»)**
 En **Historial de asistencia** (botón "Ver recorrido" de cada turno) y en **Personal en Turno** (turnos activos) se abre un visor con el recorrido sobre el mapa: tramos verdes dentro de una estación y naranjas fuera de zona, huecos de señal punteados (más de 3 minutos sin ubicación), distancia, tiempo dentro/fuera y reproducción del recorrido. Un turno activo se actualiza solo cada 15 s. Lee los puntos de `HistorialUbicaciones`, por lo que **desaparecen del visor cuando la retención los borra**. Antes de usarlo en producción ejecuta una vez `npm run migrate-historial` (crea el índice `IX_HistorialUbicaciones_asistencia`; con muchos puntos tarda un poco).
 
 Pendiente para producción: subir el servidor con los endpoints nuevos (`/api/location/batch` y `/api/location/track-token`) y publicar el APK en una ruta del dominio.

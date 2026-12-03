@@ -2,7 +2,7 @@
 //   - inicio del almuerzo y salida: a la hora que fije la oficina (lunes a viernes, sábado y domingo);
 //   - fin del almuerzo: cuando se cumplen los minutos permitidos desde que el trabajador lo inició.
 // Cada aviso se repite una vez a los 15 minutos si todavía no marcó. Viajan por el mismo camino que las alertas del
-// supervisor (la app Android los recibe con el rastreo del turno; el navegador, por notificación push).
+// supervisor (la app Android los recibe del servicio de avisos del turno; el navegador, por notificación push).
 //
 // Las tablas se preparan con:  npm run migrate-recordatorios   (sin ellas todo funciona como antes y no se envía nada).
 

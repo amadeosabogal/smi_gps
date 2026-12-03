@@ -16,8 +16,10 @@ export async function equipoActual(): Promise<EquipoInfo> {
   };
   if (!esAppNativa) return web;
   try {
-    const [v, e] = await Promise.all([nativeTracker.versionInstalada(), nativeTracker.estado()]);
-    return { app: `${v.nombre}(${v.code})`, equipo: `${e.fabricante} ${e.modelo} A${e.android}`.slice(0, 40) };
+    const v = await nativeTracker.versionInstalada();
+    // Modelo y versión de Android, tal como los informa el navegador interno de la app ("Android 14; V2418")
+    const m = typeof navigator === 'undefined' ? null : navigator.userAgent.match(/Android (\d+)[^;)]*;\s*([^)]*?)(?: Build|\))/);
+    return { app: `${v.nombre}(${v.code})`, equipo: m ? `${m[2]} A${m[1]}`.slice(0, 40) : web.equipo };
   } catch {
     return web;
   }

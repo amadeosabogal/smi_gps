@@ -35,16 +35,20 @@
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
 
-        <!-- Rastreo del turno: captura y envía la ubicación con la pantalla apagada o la app cerrada -->
+        <!-- Avisos de la oficina durante el turno: consulta al servidor cada pocos minutos (sin usar el GPS) -->
         <service
-            android:name=".TrackerService"
+            android:name=".AvisosService"
             android:exported="false"
-            android:foregroundServiceType="location" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Consulta periódica de avisos de la oficina durante el turno de trabajo" />
+        </service>
 
-        <!-- Alarma que revisa el permiso de ubicación durante el turno, aunque Android haya cerrado la app -->
-        <receiver android:name=".PermisoReceiver" android:exported="false" />
+        <!-- Alarma que despierta el celular para consultar los avisos -->
+        <receiver android:name=".AvisosReceiver" android:exported="false" />
 
-        <!-- Retoma el rastreo si el celular se reinicia en medio de un turno -->
+        <!-- Retoma los avisos si el celular se reinicia en medio de un turno -->
         <receiver
             android:name=".BootReceiver"
             android:exported="true">
@@ -61,13 +65,11 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
