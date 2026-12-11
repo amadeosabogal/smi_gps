@@ -2,7 +2,12 @@ import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef,
 import { Minus, Plus } from 'lucide-react';
 
 // Editor de encuadre: permite mover (arrastrar) y acercar/alejar una foto antes de guardarla.
-// Lo que se ve dentro del visor es exactamente lo que se guarda (getCropped).
+// Lo que se ve dentro del visor es exactamente lo que se guarda (getCropped). El recuadro es solo una guía:
+// la cabeza completa (con el cabello) debe caber dentro de él. Si la foto es muy ajustada, se puede alejar hasta
+// verla entera y el espacio sobrante se rellena con el color de fondo.
+
+/** Tamaño del recuadro guía del rostro, respecto del visor. Lo usa también la cámara para que ambos coincidan. */
+export const CLASES_MARCO_ROSTRO = 'h-[92%] w-[62%]';
 
 export interface PhotoFramerHandle {
   /** Devuelve el encuadre actual como imagen JPEG (data URL). */
@@ -13,8 +18,10 @@ interface PhotoFramerProps {
   src: string;
 }
 
-const MIN_ZOOM = 1;
+const ZOOM_INICIAL = 1; // la foto cubre todo el visor
+const ZOOM_MINIMO_ABSOLUTO = 0.4; // hasta verla entera, sin pasar de aquí
 const MAX_ZOOM = 4;
+const COLOR_FONDO = '#f1f5f9'; // lo que rodea a la foto si se aleja; es el mismo del visor y de la imagen guardada
 const OUTPUT_WIDTH = 960; // ancho de la foto guardada; el alto sigue la proporción del visor
 
 export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ src }, ref) => {
@@ -24,7 +31,7 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
 
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [box, setBox] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [zoom, setZoom] = useState<number>(1);
+  const [zoom, setZoom] = useState<number>(ZOOM_INICIAL);
   const [off, setOff] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [loadError, setLoadError] = useState<boolean>(false);
 
@@ -32,7 +39,7 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
   useEffect(() => {
     setNatural(null);
     setLoadError(false);
-    setZoom(1);
+    setZoom(ZOOM_INICIAL);
     setOff({ x: 0, y: 0 });
     const img = new Image();
     img.onload = () => {
@@ -58,6 +65,12 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
   const base = natural && box.w && box.h ? Math.max(box.w / natural.w, box.h / natural.h) : 1;
   const scale = base * zoom;
 
+  // Zoom mínimo: el que deja ver la foto entera dentro del visor (una foto vertical cabe más pequeña)
+  const minZoom =
+    natural && box.w && box.h
+      ? Math.min(ZOOM_INICIAL, Math.max(ZOOM_MINIMO_ABSOLUTO, Math.min(box.w / natural.w, box.h / natural.h) / base))
+      : ZOOM_INICIAL;
+
   // Mantiene la foto cubriendo el visor al mover o ampliar
   const clamp = useCallback(
     (x: number, y: number, s: number) => {
@@ -71,11 +84,11 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
 
   const changeZoom = useCallback(
     (z: number) => {
-      const nz = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
+      const nz = Math.min(MAX_ZOOM, Math.max(minZoom, z));
       setZoom(nz);
       setOff((o) => clamp(o.x, o.y, base * nz));
     },
-    [base, clamp]
+    [base, clamp, minZoom]
   );
 
   // Zoom con la rueda del mouse (listener no pasivo para poder evitar el desplazamiento de la página)
@@ -106,7 +119,17 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
         canvas.height = Math.round((OUTPUT_WIDTH * box.h) / box.w);
         const ctx = canvas.getContext('2d');
         if (!ctx) return null;
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        // Si se alejó la foto, parte de la región queda fuera de ella: se rellena y solo se dibuja lo que existe
+        ctx.fillStyle = COLOR_FONDO;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const x0 = Math.max(0, sx);
+        const y0 = Math.max(0, sy);
+        const x1 = Math.min(natural.w, sx + sw);
+        const y1 = Math.min(natural.h, sy + sh);
+        if (x1 <= x0 || y1 <= y0) return null;
+        const kx = canvas.width / sw;
+        const ky = canvas.height / sh;
+        ctx.drawImage(img, x0, y0, x1 - x0, y1 - y0, (x0 - sx) * kx, (y0 - sy) * ky, (x1 - x0) * kx, (y1 - y0) * ky);
         return canvas.toDataURL('image/jpeg', 0.9);
       },
     }),
@@ -129,7 +152,7 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
     <div>
       <div
         ref={boxRef}
-        className="relative aspect-[4/3] w-full cursor-grab touch-none select-none overflow-hidden bg-slate-900 active:cursor-grabbing"
+        className="relative aspect-[4/3] w-full cursor-grab touch-none select-none overflow-hidden bg-slate-100 active:cursor-grabbing"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
@@ -153,14 +176,14 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
         )}
 
         {loadError && (
-          <p className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-white">
+          <p className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-slate-700">
             No se pudo mostrar la imagen. Use un archivo JPG, PNG o WebP.
           </p>
         )}
 
         {/* Recuadro guía: el resto de la foto se atenúa para ubicar bien el rostro */}
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="h-[78%] w-[52%] border-2 border-white/90" style={{ boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.5)' }} />
+          <div className={`${CLASES_MARCO_ROSTRO} border-2 border-white/90`} style={{ boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.5)' }} />
         </div>
       </div>
 
@@ -176,7 +199,7 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
           </button>
           <input
             type="range"
-            min={MIN_ZOOM}
+            min={minZoom}
             max={MAX_ZOOM}
             step={0.01}
             value={zoom}
@@ -195,7 +218,7 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
           <button
             type="button"
             onClick={() => {
-              setZoom(1);
+              setZoom(ZOOM_INICIAL);
               setOff({ x: 0, y: 0 });
             }}
             className="whitespace-nowrap text-sm font-medium text-brand-700 hover:underline"
@@ -204,7 +227,8 @@ export const PhotoFramer = forwardRef<PhotoFramerHandle, PhotoFramerProps>(({ sr
           </button>
         </div>
         <p className="text-sm text-slate-600">
-          Arrastre la foto para moverla y use el control para acercar o alejar. Deje el rostro dentro del recuadro.
+          Arrastre la foto para moverla y use el control para acercar o alejar. Deje la cabeza completa, con el cabello,
+          dentro del recuadro; si no cabe, aleje la foto.
         </p>
       </div>
     </div>
