@@ -182,8 +182,8 @@ export interface CambioColocacion {
   radio?: number;
 }
 
-// Ubicaciones de un turno: solo las de cada marcación (la app no guarda recorrido)
-export type TipoMarcacion = 'entrada' | 'almuerzo_inicio' | 'almuerzo_fin' | 'salida';
+// Ubicaciones de un turno: las de cada marcación y las que el trabajador actualiza (la app no guarda recorrido)
+export type TipoMarcacion = 'entrada' | 'cambio_ubicacion' | 'almuerzo_inicio' | 'almuerzo_fin' | 'salida';
 
 export interface Marcacion {
   tipo: TipoMarcacion;

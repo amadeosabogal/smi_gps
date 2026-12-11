@@ -33,6 +33,7 @@ export async function exportarDatos(pool, usuarioId, { fotos = false } = {}) {
     usuario: fotos ? usuario : sinFotos(usuario),
     asistencias: await q('RegistroAsistencia', 'SELECT * FROM RegistroAsistencia WHERE usuario_id = @u ORDER BY id'),
     almuerzos: await q('AlmuerzosTurno', 'SELECT * FROM AlmuerzosTurno WHERE usuario_id = @u ORDER BY id'),
+    cambiosDeUbicacion: await q('CambiosUbicacion', 'SELECT * FROM CambiosUbicacion WHERE usuario_id = @u ORDER BY id'),
     recorridoGps: await q('HistorialUbicaciones', 'SELECT * FROM HistorialUbicaciones WHERE usuario_id = @u ORDER BY id'),
     ultimaUbicacion: await q('UbicacionesEnVivo', 'SELECT * FROM UbicacionesEnVivo WHERE usuario_id = @u'),
     avisosRecibidos: await q('AlertasEnviadas', 'SELECT id, mensaje, enviada_en, leida_en FROM AlertasEnviadas WHERE usuario_id = @u ORDER BY id'),
@@ -61,6 +62,7 @@ export async function darDeBaja(pool, usuarioId) {
 export async function eliminarTodo(pool, usuarioId) {
   const tablas = [];
   for (const [tabla, filtro] of [
+    ['CambiosUbicacion', 'usuario_id = @u'],
     ['AlmuerzosTurno', 'usuario_id = @u'],
     ['SolicitudesMarcacion', 'usuario_id = @u'],
     ['HistorialUbicaciones', 'usuario_id = @u'],

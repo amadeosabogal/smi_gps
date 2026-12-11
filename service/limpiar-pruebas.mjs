@@ -24,6 +24,7 @@ if (iRespaldo >= 0 && (!rutaRespaldo || rutaRespaldo.startsWith('--'))) {
 
 // Orden de borrado: primero lo que depende de otras tablas (claves foráneas)
 const TABLAS = [
+  ['CambiosUbicacion', 'Cambios de ubicación durante el turno'],
   ['AlmuerzosTurno', 'Almuerzos'],
   ['SolicitudesMarcacion', 'Solicitudes de autorización'],
   ['HistorialUbicaciones', 'Puntos GPS del recorrido'],

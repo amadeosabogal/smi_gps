@@ -252,6 +252,20 @@ export const api = {
     return request('/attendance/lunch/end', { method: 'POST', body: JSON.stringify({ foto, ticket, ...(ubicacion ?? {}) }) });
   },
 
+  /** Guarda una ubicación nueva durante el turno (cambio de estación o de lugar). No lleva reconocimiento facial. */
+  async actualizarUbicacion(lectura: { latitud: number; longitud: number; precision: number; antiguedadMs: number }): Promise<{
+    exito: boolean;
+    cambio: {
+      id: number;
+      fecha: string;
+      estacion: { id: number; nombre: string; codigo?: string } | null;
+      dentroDeEstacion: boolean;
+      distanciaMetros: number;
+    };
+  }> {
+    return request('/attendance/ubicacion', { method: 'POST', body: JSON.stringify(lectura) });
+  },
+
   /** Un intento fallido de la prueba de vida: queda en la auditoría con su foto y los datos para saber por qué falló. */
   async reportLivenessFail(foto: string, motivo: string, intentos: number, diagnostico?: Record<string, string | number>): Promise<void> {
     await request('/biometric/liveness-fail', { method: 'POST', body: JSON.stringify({ foto, motivo, intentos, diagnostico }) });

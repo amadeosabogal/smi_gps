@@ -102,7 +102,7 @@ export const AvisoPrivacidad: React.FC<Props> = ({ onAceptado, onRechazar }) => 
                 </li>
                 <li>Los gestos de la prueba de vida (girar la cabeza, sonreír, abrir la boca, parpadear). No se graba video.</li>
                 <li>Hora de entrada y salida, estación y horario de almuerzo.</li>
-                <li>Ubicación GPS (latitud, longitud, precisión y hora) solo en el momento de marcar su entrada, su almuerzo y su salida, y si está dentro de su estación.</li>
+                <li>Ubicación GPS (latitud, longitud, precisión y hora) solo en el momento de marcar su entrada, su almuerzo y su salida, o cuando usted toca «Actualizar mi ubicación», y si está dentro de su estación.</li>
                 <li>Un código técnico del dispositivo creado por la propia aplicación.</li>
                 <li>Avisos de su supervisor y si los leyó; intentos rechazados o sospechosos, con foto cuando es de rostro.</li>
                 <li>Registros técnicos del servidor (fecha, hora y dirección IP).</li>
@@ -121,7 +121,7 @@ export const AvisoPrivacidad: React.FC<Props> = ({ onAceptado, onRechazar }) => 
 
             <Seccion titulo="Lo que la aplicación no hace">
               <ul className="list-disc space-y-1 pl-5">
-                <li>No sigue su ubicación: solo la lee cuando usted marca.</li>
+                <li>No sigue su ubicación: solo la lee cuando usted marca o actualiza su ubicación.</li>
                 <li>No graba video ni audio y no usa el micrófono.</li>
                 <li>No lee sus contactos, mensajes, llamadas, fotos, archivos ni otras aplicaciones.</li>
                 <li>No vende ni cede sus datos con fines comerciales o publicitarios.</li>

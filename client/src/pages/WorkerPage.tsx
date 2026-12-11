@@ -17,6 +17,7 @@ import { esAppAndroid, esAppIOS, esAppNativa, nativeTracker } from '../services/
 import { useAutorizacion, mensajeRespuesta, NOMBRE_MARCACION } from '../services/useAutorizacion';
 import { DiaNoLaborable } from '../components/DiaNoLaborable';
 import { AvisoPrivacidad } from '../components/AvisoPrivacidad';
+import { ActualizarUbicacion } from '../components/ActualizarUbicacion';
 
 export const WorkerPage: React.FC = () => {
   const [workstations, setWorkstations] = useState<EstacionTrabajo[]>([]);
@@ -1104,6 +1105,14 @@ export const WorkerPage: React.FC = () => {
                       <p className="text-center text-sm text-slate-600">Su almuerzo de este turno ya fue registrado.</p>
                     )
                   )}
+
+                  {!almuerzo?.enAlmuerzo && !turnoEnOtroDispositivo && (
+                    <ActualizarUbicacion
+                      maxPrecision={() => gpsCfgRef.current.maxPrecisionCheckin}
+                      onActualizada={setCurrentCoords}
+                      disabled={actionLoading}
+                    />
+                  )}
                 </div>
               ) : (
                 <button
@@ -1142,7 +1151,7 @@ export const WorkerPage: React.FC = () => {
               >
                 {isActiveShift && turnoEnOtroDispositivo
                   ? 'Su turno está activo en otro dispositivo.'
-                  : 'Su ubicación se guarda solo al marcar entrada, almuerzo y salida.'}
+                  : 'Su ubicación se guarda solo al marcar entrada, almuerzo y salida, y cuando usted la actualiza.'}
               </span>
             </div>
           </section>

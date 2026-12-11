@@ -27,6 +27,7 @@ import { purgarVencidos, MINIMO_DIAS } from './retencion.mjs';
 import { exportarDatos, darDeBaja, eliminarTodo } from './datos-trabajador.mjs';
 import { registrarAutorizaciones, VIGENCIA_MIN } from './autorizaciones.mjs';
 import { registrarRecordatorios } from './recordatorios.mjs';
+import { registrarCambiosUbicacion } from './cambios-ubicacion.mjs';
 import { notaFalloVida, agruparAlertas } from './alertas.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2603,6 +2604,14 @@ const autorizaciones = registrarAutorizaciones(app, {
   },
 });
 
+// ----------------- CAMBIO DE UBICACIÓN DURANTE EL TURNO (app 1.0.11) -----------------
+const cambiosUbicacion = registrarCambiosUbicacion(app, {
+  sql, getPool, requireAuth, ROLES_WORKER, config, fail, emitStaff,
+  validCoords: (lat, lng) => validCoords(lat, lng),
+  isNum: (v) => isNum(v),
+  detectarEstacionTrabajo, turnoActivoDe, dispositivoDe, esOtroDispositivo, MSG_OTRO_DISPOSITIVO,
+});
+
 // ----------------- NOTIFICACIONES PUSH / ALERTAS -----------------
 
 const MENSAJE_ALERTA_DEFECTO = 'Se encuentra fuera de su zona de trabajo. Regrese a su estación asignada.';
@@ -2853,6 +2862,9 @@ app.get('/api/attendance/:id/marcaciones', requireAuth(ROLES_STAFF), async (req,
       });
     };
     await agregar('entrada', t.hora_ingreso, t.latitud_ingreso, t.longitud_ingreso, t.precision_ingreso);
+    for (const c of await cambiosUbicacion.listar(p, id)) {
+      await agregar('cambio_ubicacion', c.creado_en, c.latitud, c.longitud, c.precision);
+    }
     for (const al of almuerzos) {
       await agregar('almuerzo_inicio', al.inicio_en, al.latitud_inicio, al.longitud_inicio, null);
       await agregar('almuerzo_fin', al.fin_en, al.latitud_fin, al.longitud_fin, null, al.cierre && al.cierre !== 'trabajador' ? `Cerrado por ${al.cierre}` : null);
@@ -3052,4 +3064,5 @@ server.listen(config.port, '0.0.0.0', () => {
   checkProyectos();
   autorizaciones.comprobarTabla();
   recordatorios.comprobarTabla();
+  cambiosUbicacion.comprobarTabla();
 });
