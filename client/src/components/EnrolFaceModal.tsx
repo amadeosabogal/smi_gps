@@ -3,7 +3,7 @@ import { Camera, CheckCircle, AlertCircle, X, RefreshCw, Upload } from 'lucide-r
 import { faceRecognitionService } from '../services/faceRecognition';
 import { api } from '../services/api';
 import type { Usuario } from '../types';
-import { PhotoFramer, type PhotoFramerHandle } from './PhotoFramer';
+import { CLASES_MARCO_ROSTRO, PhotoFramer, type PhotoFramerHandle } from './PhotoFramer';
 
 interface EnrolFaceModalProps {
   isOpen: boolean;
@@ -182,7 +182,7 @@ export const EnrolFaceModal: React.FC<EnrolFaceModalProps> = ({
               <>
                 <video ref={videoRef} autoPlay playsInline muted className="h-full w-full scale-x-[-1] object-cover" />
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                  <div className="h-[78%] w-[52%] border-2 border-white/90" />
+                  <div className={`${CLASES_MARCO_ROSTRO} border-2 border-white/90`} />
                 </div>
               </>
             ) : (
