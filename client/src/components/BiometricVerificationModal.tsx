@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { marcaNombre } from '../brand';
-import { CheckCircle2, AlertTriangle, RefreshCw, X, RotateCcw, Eye, ArrowLeft, ArrowRight, Send } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, RefreshCw, X, RotateCcw, Eye, ArrowLeft, ArrowRight, Send, ScanFace } from 'lucide-react';
 import { faceRecognitionService } from '../services/faceRecognition';
 import { eyeBlinkService } from '../services/eyeBlink';
 import {
@@ -19,6 +19,7 @@ import {
 import { CaraGesto, GuiaGestos } from './GuiaGestos';
 import { diagnosticoParaEnviar, equipoActual, type EquipoInfo } from '../services/diagnosticoVida';
 import { api } from '../services/api';
+import { useConfigPublica } from '../services/configPublica';
 import type { Usuario, TipoVerificacion } from '../types';
 
 interface BiometricVerificationModalProps {
@@ -84,21 +85,25 @@ const MAX_FALLOS = 3;
 const VENTANA_FALLOS_MS = 10 * 60 * 1000;
 const BLOQUEO_MS = 30 * 1000;
 
-const leerFallos = (): number[] => {
+const leerFallos = (clave = CLAVE_FALLOS): number[] => {
   try {
-    const v = JSON.parse(sessionStorage.getItem(CLAVE_FALLOS) || '[]') as number[];
+    const v = JSON.parse(sessionStorage.getItem(clave) || '[]') as number[];
     return v.filter((t) => Date.now() - t < VENTANA_FALLOS_MS);
   } catch {
     return [];
   }
 };
-const guardarFallos = (v: number[]) => {
+const guardarFallos = (v: number[], clave = CLAVE_FALLOS) => {
   try {
-    sessionStorage.setItem(CLAVE_FALLOS, JSON.stringify(v));
+    sessionStorage.setItem(clave, JSON.stringify(v));
   } catch {
     /* almacenamiento no disponible */
   }
 };
+
+// Sin gestos no hay "prueba de vida" que falle: lo que falla es que el rostro no coincida. Tras 3 en 10 minutos se puede
+// pedir autorización a la oficina (el servidor cuenta esos mismos intentos).
+const CLAVE_NO_COINCIDE = 'smi_rostro_no_coincide';
 
 export const BiometricVerificationModal: React.FC<BiometricVerificationModalProps> = ({
   isOpen,
@@ -112,6 +117,12 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  // El servidor decide si se piden los gestos de la prueba de vida. Sin gestos: se toma la foto y el servidor compara el rostro.
+  const { pruebaVidaGestos: gestos } = useConfigPublica();
+  const gestosRef = useRef(gestos);
+  gestosRef.current = gestos;
+  const [noCoincide, setNoCoincide] = useState<number>(() => leerFallos(CLAVE_NO_COINCIDE).length);
 
   // Estados del modal
   const [step, setStep] = useState<StepState>('ready');
@@ -208,8 +219,10 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
     try {
       // Iniciar cámara y cargar modelos en paralelo para máxima velocidad
       // El módulo de prueba de vida (wasm pesado) se descarga en segundo plano y NO bloquea la cámara
-      setBlinkModuleState(eyeBlinkService.isReady() ? 'ready' : 'loading');
-      eyeBlinkService.load().then((ok) => setBlinkModuleState(ok ? 'ready' : 'error'));
+      if (gestosRef.current) {
+        setBlinkModuleState(eyeBlinkService.isReady() ? 'ready' : 'loading');
+        eyeBlinkService.load().then((ok) => setBlinkModuleState(ok ? 'ready' : 'error'));
+      }
 
       const [mediaStream] = await Promise.all([
         navigator.mediaDevices.getUserMedia({
@@ -262,7 +275,8 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
 
   useEffect(() => {
     if (isOpen) {
-      setGuiaAbierta(!guiaVista());
+      setGuiaAbierta(gestosRef.current && !guiaVista());
+      setNoCoincide(leerFallos(CLAVE_NO_COINCIDE).length);
       // Si hay un bloqueo vigente por demasiados intentos, se respeta (con la cámara apagada)
       let hasta = 0;
       try {
@@ -427,6 +441,8 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
 
       const finishSuccess = (similarity: number, message: string) => {
         guardarFallos([]);
+        guardarFallos([], CLAVE_NO_COINCIDE);
+        setNoCoincide(0);
         try {
           sessionStorage.removeItem(CLAVE_FALLOS + '_hasta');
         } catch {
@@ -463,6 +479,9 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
         finishSuccess(result.similarity, `Identidad verificada (${result.similarity}% de coincidencia)`);
       } else {
         // El servidor ya registró el intento en la auditoría de fraude
+        const lista = [...leerFallos(CLAVE_NO_COINCIDE), Date.now()];
+        guardarFallos(lista, CLAVE_NO_COINCIDE);
+        setNoCoincide(lista.length);
         setStep('fraud_mismatch');
         setStatusMessage(`El rostro NO coincide con ${worker.nombre} (${result.similarity}% coincidencia)`);
         apagarCamara();
@@ -485,7 +504,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
   // Prueba de vida con RETOS ALEATORIOS: se pide una secuencia de movimientos distinta cada vez (girar la cabeza,
   // sonreír, abrir la boca, parpadear dos veces). Un video grabado no sabe qué se va a pedir.
   useEffect(() => {
-    if (!isOpen || guiaAbierta || pidiendo || fotoOficina || !cameraReady || step !== 'ready' || fallo || blinkModuleState !== 'ready' || bloqueadoHasta > Date.now()) return;
+    if (!gestos || !isOpen || guiaAbierta || pidiendo || fotoOficina || !cameraReady || step !== 'ready' || fallo || blinkModuleState !== 'ready' || bloqueadoHasta > Date.now()) return;
 
     let cancelled = false;
     const ejecutor = new EjecutorRetos(secuencia);
@@ -581,7 +600,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
     return () => {
       cancelled = true;
     };
-  }, [isOpen, guiaAbierta, pidiendo, fotoOficina, cameraReady, step, fallo, blinkModuleState, secuencia, bloqueadoHasta]);
+  }, [gestos, isOpen, guiaAbierta, pidiendo, fotoOficina, cameraReady, step, fallo, blinkModuleState, secuencia, bloqueadoHasta]);
 
   const abrirGuia = () => setGuiaAbierta(true);
   const cerrarGuia = () => {
@@ -616,7 +635,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
       await onPedirAutorizacion({
         foto,
         descriptor: Array.from(deteccion.descriptor),
-        sinVerificacion: blinkModuleState === 'error',
+        sinVerificacion: gestos && blinkModuleState === 'error',
       });
     } catch (err: any) {
       setErrorAutorizacion(err?.message || 'No se pudo enviar la solicitud. Intente de nuevo.');
@@ -637,13 +656,19 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
       return false;
     }
   })();
+  const sinCoincidencia = !gestos && noCoincide >= MAX_FALLOS;
   const puedePedirAutorizacion =
-    autorizacionDisponible && Boolean(onPedirAutorizacion) && (bloqueado || huboBloqueo || blinkModuleState === 'error');
+    autorizacionDisponible &&
+    Boolean(onPedirAutorizacion) &&
+    (bloqueado || huboBloqueo || (gestos && blinkModuleState === 'error') || sinCoincidencia);
+
+  const textoReintentar = gestos ? 'Reintentar con otra secuencia' : 'Reintentar';
 
   const instruccion = (() => {
     if (fotoOficina) return 'Mire de frente a la cámara y toque «Tomar foto y enviar».';
     if (bloqueado) return `Demasiados intentos fallidos. Espere ${segBloqueo} s para volver a intentar.`;
-    if (camaraApagada && !fallo) return 'La cámara está apagada. Toque «Reintentar con otra secuencia» para continuar.';
+    if (camaraApagada && !fallo) return `La cámara está apagada. Toque «${textoReintentar}» para continuar.`;
+    if (!gestos) return 'Mire de frente a la cámara, con el rostro dentro del recuadro y buena luz, y toque «Tomar foto y verificar».';
     if (blinkModuleState === 'loading') return 'Preparando la verificación de vida. La primera vez puede tardar un poco.';
     if (blinkModuleState === 'error') return 'No se pudo cargar la verificación de vida. Recargue la página e intente de nuevo.';
     if (fallo) return mensajeFallo(fallo, falloDiag);
@@ -681,12 +706,12 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
   // Carita que acompaña la indicación: el gesto pedido, el que no salió, o la posición de frente
   const gestoGuia = fallo ? (falloDiag?.etapa === 'gesto' && falloDiag.gesto ? falloDiag.gesto : 'inicio') : retoActivo ?? 'inicio';
   const mostrarCara =
-    step === 'ready' && (cameraReady || Boolean(fallo)) && !fotoOficina && !errorMessage && !bloqueado && blinkModuleState === 'ready';
+    gestos && step === 'ready' && (cameraReady || Boolean(fallo)) && !fotoOficina && !errorMessage && !bloqueado && blinkModuleState === 'ready';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-3 sm:p-4">
       <div className="relative flex max-h-[96vh] w-full max-w-md flex-col overflow-hidden border border-slate-300 bg-white shadow-xl">
-        {guiaAbierta && <GuiaGestos onCerrar={cerrarGuia} />}
+        {gestos && guiaAbierta && <GuiaGestos onCerrar={cerrarGuia} />}
         {/* Cabecera */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div>
@@ -796,7 +821,14 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
             </div>
           </div>
 
-          {step === 'ready' && (
+          {!gestos && step === 'ready' && cameraReady && !fotoOficina && !bloqueado && !errorMessage && (
+            <button type="button" onClick={handleCaptureAndValidate} className="btn-primary w-full py-3">
+              <ScanFace className="h-5 w-5" />
+              Tomar foto y verificar
+            </button>
+          )}
+
+          {gestos && step === 'ready' && (
             <button type="button" onClick={abrirGuia} className="flex w-full items-center justify-center gap-2 text-sm font-medium text-brand-700">
               <Eye className="h-4 w-4" />
               Ver cómo se hace
@@ -826,7 +858,7 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
           {step === 'ready' && (fallo || bloqueado || camaraApagada || fotoOficina || errorMessage) && (
             <button type="button" onClick={startCamera} disabled={bloqueado} className="btn-primary w-full disabled:opacity-50">
               <RotateCcw className="h-4 w-4" />
-              {bloqueado ? `Espere ${segBloqueo} s` : 'Reintentar con otra secuencia'}
+              {bloqueado ? `Espere ${segBloqueo} s` : textoReintentar}
             </button>
           )}
 
@@ -840,6 +872,9 @@ export const BiometricVerificationModal: React.FC<BiometricVerificationModalProp
           {step === 'fraud_mismatch' && (
             <div className="space-y-2">
               <p className="text-sm text-red-800">Su rostro no coincide con el perfil asignado a este trabajador.</p>
+              {sinCoincidencia && autorizacionDisponible && (
+                <p className="text-sm text-slate-700">Si sigue sin coincidir, toque «Reintentar»: podrá pedir autorización a la oficina.</p>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <button type="button" onClick={startCamera} className="btn-primary">
                   Reintentar
