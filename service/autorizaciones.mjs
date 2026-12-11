@@ -7,7 +7,7 @@
 
 /** Minutos que una solicitud puede esperar respuesta. */
 export const VIGENCIA_MIN = 30;
-/** Fallos de la prueba de vida que debe haber registrados para poder pedir autorización... */
+/** Fallos de la verificación (prueba de vida o rostro que no coincide) que debe haber registrados para poder pedir autorización... */
 export const FALLOS_MINIMOS = 3;
 /** ...en los últimos tantos minutos. */
 export const VENTANA_FALLOS_MIN = 15;
@@ -144,7 +144,7 @@ export function registrarAutorizaciones(app, d) {
         }
       }
       const fallos = (await p.request().input('u', sql.Int, userId).input('m', sql.Int, VENTANA_FALLOS_MIN).query(
-        "SELECT COUNT(*) AS n FROM AuditoriaFraudeFacial WHERE usuario_id = @u AND tipo_evento = 'FALLA_PRUEBA_VIDA' AND fecha_intento >= DATEADD(MINUTE, -@m, GETDATE())"
+        "SELECT COUNT(*) AS n FROM AuditoriaFraudeFacial WHERE usuario_id = @u AND tipo_evento IN ('FALLA_PRUEBA_VIDA', 'SUPLANTACION_ROSTRO') AND fecha_intento >= DATEADD(MINUTE, -@m, GETDATE())"
       )).recordset[0].n;
       const impedimento = revisarSolicitud({
         tipo, hayTurno: Boolean(turno), enAlmuerzo, almuerzosUsados, almuerzosMaximo: d.config.almuerzosPorTurno,

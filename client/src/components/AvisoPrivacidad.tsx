@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { api } from '../services/api';
 import { BrandLogo } from './BrandLogo';
+import { useConfigPublica } from '../services/configPublica';
 import type { InfoPrivacidad } from '../types';
 
 interface Props {
@@ -21,6 +22,7 @@ const Seccion: React.FC<{ titulo: string; children: React.ReactNode; abierta?: b
 
 // Aviso de privacidad y autorización del trabajador (se muestra antes del primer uso y cuando cambia el aviso)
 export const AvisoPrivacidad: React.FC<Props> = ({ onAceptado, onRechazar }) => {
+  const { pruebaVidaGestos } = useConfigPublica();
   const [info, setInfo] = useState<InfoPrivacidad | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rostro, setRostro] = useState(false);
@@ -100,7 +102,7 @@ export const AvisoPrivacidad: React.FC<Props> = ({ onAceptado, onRechazar }) => 
                   <strong>Rostro (dato biométrico, sensible):</strong> una foto de referencia, una huella numérica (una lista de números, no una imagen)
                   y una foto en cada verificación, con el porcentaje de parecido.
                 </li>
-                <li>Los gestos de la prueba de vida (girar la cabeza, sonreír, abrir la boca, parpadear). No se graba video.</li>
+                {pruebaVidaGestos && <li>Los gestos de la prueba de vida (girar la cabeza, sonreír, abrir la boca, parpadear). No se graba video.</li>}
                 <li>Hora de entrada y salida, estación y horario de almuerzo.</li>
                 <li>Ubicación GPS (latitud, longitud, precisión y hora) solo en el momento de marcar su entrada, su almuerzo y su salida, o cuando usted toca «Actualizar mi ubicación», y si está dentro de su estación.</li>
                 <li>Un código técnico del dispositivo creado por la propia aplicación.</li>

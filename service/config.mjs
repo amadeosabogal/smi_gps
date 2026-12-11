@@ -81,6 +81,12 @@ export const config = {
   // true = el trabajador SOLO ingresa con DNI y contraseña: se apaga el ingreso antiguo por nombre y la lista pública de nombres.
   // Dejar en false mientras haya celulares con la app antigua o trabajadores sin DNI cargado.
   loginSoloDni: env.LOGIN_SOLO_DNI === 'true',
+  // true = el trabajador ingresa SOLO con su DNI, sin contraseña (el DNI no es secreto: el reconocimiento facial al marcar sigue siendo
+  // la verificación). Solo aplica al ingreso con DNI; administradores y supervisores siguen con su clave. Por defecto se pide contraseña.
+  loginSinClave: env.LOGIN_SIN_CLAVE === 'true',
+  // false = al marcar NO se piden los gestos de la prueba de vida (girar, sonreír, parpadear...): solo se toma la foto y el servidor compara el rostro.
+  // Por defecto se piden. Cada intento queda con su foto y su similitud en el historial y en Alertas de fraude.
+  pruebaVidaGestos: env.PRUEBA_VIDA_GESTOS !== 'false',
   // Plazos de conservación de datos personales (días; vacío = no borrar nunca; mínimo 30). Ver service/retencion.mjs
   retencionFotosDias: Number(env.RETENCION_FOTOS_DIAS || 0),
   retencionRegistrosDias: Number(env.RETENCION_REGISTROS_DIAS || 0),

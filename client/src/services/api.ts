@@ -140,8 +140,13 @@ export const api = {
     return request('/public/workers', {}, { auth: false });
   },
 
-  /** Ingreso del trabajador con su DNI y su contraseña (PIN) */
-  async login(dni: string, pin: string): Promise<Usuario> {
+  /** Ajustes públicos del servidor (ingreso sin contraseña, gestos de la prueba de vida). Un servidor sin actualizar responde 404. */
+  async getConfigPublica(): Promise<{ loginSinClave?: boolean; pruebaVidaGestos?: boolean }> {
+    return request('/public/config-app', {}, { auth: false });
+  },
+
+  /** Ingreso del trabajador con su DNI y su contraseña (PIN); sin contraseña si el servidor lo permite */
+  async login(dni: string, pin = ''): Promise<Usuario> {
     const data = await request('/auth/login', { method: 'POST', body: JSON.stringify({ dni, pin }) }, { auth: false });
     auth.setToken(data.token);
     return data.user;

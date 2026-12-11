@@ -29,6 +29,7 @@ import { registrarAutorizaciones, VIGENCIA_MIN } from './autorizaciones.mjs';
 import { registrarRecordatorios } from './recordatorios.mjs';
 import { registrarCambiosUbicacion } from './cambios-ubicacion.mjs';
 import { notaFalloVida, agruparAlertas } from './alertas.mjs';
+import { ingresoSinClave, ingresoPermitido } from './ingreso-dni.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -693,7 +694,7 @@ const publicUser = (u) => ({
 // Falsa verificación para igualar tiempos cuando el usuario no existe
 const DUMMY_HASH = hashPin('no-existe');
 
-async function doLogin(req, res, { findUser, allowedRoles, ttlHours, secretValue, label, bloqueo }) {
+async function doLogin(req, res, { findUser, allowedRoles, ttlHours, secretValue, label, bloqueo, sinClave = false }) {
   const ipKey = `ip:${req.ip}`;
   const blocked = loginIpLimiter.blockedFor(ipKey);
   if (blocked) {
@@ -709,8 +710,9 @@ async function doLogin(req, res, { findUser, allowedRoles, ttlHours, secretValue
 
   const secretOk = typeof secretValue === 'string' && secretValue.length > 0 && secretValue.length <= 100;
   // Siempre se calcula el hash (aunque el usuario no exista) para igualar tiempos de respuesta
-  const pinOk = secretOk ? await verifyPinAsync(secretValue, user?.pin || DUMMY_HASH) : false;
-  const ok = pinOk && Boolean(user?.pin) && user.activo && allowedRoles.includes(user.rol);
+  // Sin clave (solo ingreso con DNI y solo si la instalación lo activó) no hay contraseña que comprobar
+  const pinOk = sinClave ? false : secretOk ? await verifyPinAsync(secretValue, user?.pin || DUMMY_HASH) : false;
+  const ok = ingresoPermitido({ user, pinOk, sinClave, rolesPermitidos: allowedRoles });
 
   if (!ok) {
     loginIpLimiter.fail(ipKey);
@@ -795,6 +797,12 @@ app.get('/api/public/workers', async (req, res) => {
   }
 });
 
+// Lo que la pantalla de ingreso y la de verificación facial necesitan saber antes de empezar (no hay datos sensibles)
+app.get('/api/public/config-app', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.json({ loginSinClave: config.loginSinClave, pruebaVidaGestos: config.pruebaVidaGestos });
+});
+
 app.post('/api/auth/login', async (req, res) => {
   try {
     if (trabajadorDesdeNavegador(req)) return res.status(403).json(SOLO_APP);
@@ -803,6 +811,7 @@ app.post('/api/auth/login', async (req, res) => {
     const documento = normalizarDni(dni);
     await doLogin(req, res, {
       label: 'worker',
+      sinClave: ingresoSinClave({ activado: config.loginSinClave, dni }),
       secretValue: typeof pin === 'string' ? pin : String(pin ?? ''),
       allowedRoles: ROLES_WORKER,
       ttlHours: config.sessionHours,

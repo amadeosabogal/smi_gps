@@ -18,10 +18,14 @@ import { useAutorizacion, mensajeRespuesta, NOMBRE_MARCACION } from '../services
 import { DiaNoLaborable } from '../components/DiaNoLaborable';
 import { AvisoPrivacidad } from '../components/AvisoPrivacidad';
 import { ActualizarUbicacion } from '../components/ActualizarUbicacion';
+import { useConfigPublica } from '../services/configPublica';
 
 export const WorkerPage: React.FC = () => {
   const [workstations, setWorkstations] = useState<EstacionTrabajo[]>([]);
   const [selectedUser, setSelectedUser] = useState<Usuario | null>(null);
+
+  // Ajustes del servidor: ingreso con o sin contraseña y gestos de la prueba de vida
+  const cfgApp = useConfigPublica();
 
   // Authentication by PIN
   const [pinInput, setPinInput] = useState<string>('');
@@ -341,7 +345,7 @@ export const WorkerPage: React.FC = () => {
     return null;
   };
 
-  // Ingreso: el servidor valida el PIN (con límite de intentos) y entrega la sesión
+  // Ingreso: el servidor valida el DNI (y la contraseña, si la instalación la exige; con límite de intentos) y entrega la sesión
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loginLoading) return;
@@ -481,10 +485,10 @@ export const WorkerPage: React.FC = () => {
   useEffect(() => {
     if (isAuthenticated) {
       checkGpsStatus();
-      // Descarga en segundo plano el módulo de parpadeo para que el modal abra sin esperas
-      eyeBlinkService.load();
+      // Descarga en segundo plano el módulo de parpadeo para que el modal abra sin esperas (solo si se piden gestos)
+      if (cfgApp.cargada && cfgApp.pruebaVidaGestos) eyeBlinkService.load();
     }
-  }, [isAuthenticated, checkGpsStatus]);
+  }, [isAuthenticated, checkGpsStatus, cfgApp.cargada, cfgApp.pruebaVidaGestos]);
 
   // Solicitar explícitamente permiso de ubicación al trabajador
   const handleRequestLocation = async () => {
@@ -847,7 +851,7 @@ export const WorkerPage: React.FC = () => {
     return (
       <AuthLayout
         titulo="Iniciar sesión"
-        subtitulo="Ingrese su DNI y su contraseña para registrar su asistencia."
+        subtitulo={cfgApp.loginSinClave ? 'Ingrese su DNI para registrar su asistencia.' : 'Ingrese su DNI y su contraseña para registrar su asistencia.'}
         panelTitulo="Control de asistencia y geolocalización"
         panelTexto="Registre su entrada y salida con reconocimiento facial y ubicación verificada en su estación de trabajo."
       >
@@ -875,24 +879,30 @@ export const WorkerPage: React.FC = () => {
             />
           </div>
 
-          <div>
-            <label htmlFor="pin" className="field-label">
-              Contraseña
-            </label>
-            <input
-              id="pin"
-              type="password"
-              maxLength={6}
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              placeholder="Ingrese su contraseña"
-              inputMode="numeric"
-              autoComplete="current-password"
-              className="field"
-            />
-          </div>
+          {cfgApp.cargada && !cfgApp.loginSinClave && (
+            <div>
+              <label htmlFor="pin" className="field-label">
+                Contraseña
+              </label>
+              <input
+                id="pin"
+                type="password"
+                maxLength={6}
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                placeholder="Ingrese su contraseña"
+                inputMode="numeric"
+                autoComplete="current-password"
+                className="field"
+              />
+            </div>
+          )}
 
-          <button type="submit" disabled={loginLoading || dniInput.length < 8 || pinInput.length < 4} className="btn-primary w-full">
+          <button
+            type="submit"
+            disabled={loginLoading || !cfgApp.cargada || dniInput.length < 8 || (!cfgApp.loginSinClave && pinInput.length < 4)}
+            className="btn-primary w-full"
+          >
             {loginLoading ? 'Verificando…' : 'Ingresar'}
           </button>
         </form>
