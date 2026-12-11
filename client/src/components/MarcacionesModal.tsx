@@ -15,12 +15,14 @@ interface Props {
 
 const ETIQUETA: Record<TipoMarcacion, string> = {
   entrada: 'Entrada',
+  cambio_ubicacion: 'Cambio de ubicación',
   almuerzo_inicio: 'Inicio de almuerzo',
   almuerzo_fin: 'Fin de almuerzo',
   salida: 'Salida',
 };
 const COLOR: Record<TipoMarcacion, string> = {
   entrada: '#1c42ba',
+  cambio_ubicacion: '#7e22ce',
   almuerzo_inicio: '#0e7490',
   almuerzo_fin: '#0e7490',
   salida: '#b45f06',
@@ -136,7 +138,8 @@ export const MarcacionesModal: React.FC<Props> = ({ asistenciaId, workstations, 
                 </div>
               )}
               <p className="mt-2 text-xs text-slate-500">
-                La aplicación solo guarda la ubicación en el momento de marcar la entrada, el almuerzo y la salida; no registra el recorrido.
+                La aplicación solo guarda la ubicación en el momento de marcar la entrada, el almuerzo y la salida, y cuando el trabajador
+                toca «Actualizar mi ubicación»; no registra el recorrido.
               </p>
             </div>
 

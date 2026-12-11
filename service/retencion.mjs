@@ -19,7 +19,7 @@ const cuenta = async (pool, consulta, dias) =>
 
 /** Cuántos registros vencidos hay (no cambia nada). */
 export async function contarVencidos(pool, { fotosDias, registrosDias }) {
-  const t = { almuerzos: await existe(pool, 'AlmuerzosTurno'), alertas: await existe(pool, 'AlertasEnviadas'), solicitudes: await existe(pool, 'SolicitudesMarcacion') };
+  const t = { almuerzos: await existe(pool, 'AlmuerzosTurno'), alertas: await existe(pool, 'AlertasEnviadas'), solicitudes: await existe(pool, 'SolicitudesMarcacion'), cambios: await existe(pool, 'CambiosUbicacion') };
   const r = {};
   if (valido(fotosDias)) {
     r.fotosSolicitudes = t.solicitudes ? await cuenta(pool, `SELECT COUNT(*) AS n FROM SolicitudesMarcacion WHERE estado <> 'pendiente' AND creada_en < DATEADD(DAY, -@d, GETDATE()) AND foto_solicitud_url IS NOT NULL`, fotosDias) : 0;
@@ -50,7 +50,7 @@ async function enLotes(pool, consulta, dias) {
 
 /** Borra lo vencido. Devuelve cuántos registros afectó en cada concepto. */
 export async function purgarVencidos(pool, { fotosDias, registrosDias }) {
-  const t = { almuerzos: await existe(pool, 'AlmuerzosTurno'), alertas: await existe(pool, 'AlertasEnviadas'), solicitudes: await existe(pool, 'SolicitudesMarcacion') };
+  const t = { almuerzos: await existe(pool, 'AlmuerzosTurno'), alertas: await existe(pool, 'AlertasEnviadas'), solicitudes: await existe(pool, 'SolicitudesMarcacion'), cambios: await existe(pool, 'CambiosUbicacion') };
   const r = {};
   if (valido(fotosDias)) {
     r.fotosSolicitudes = t.solicitudes ? await enLotes(pool, `
@@ -78,6 +78,7 @@ export async function purgarVencidos(pool, { fotosDias, registrosDias }) {
       DECLARE @ids TABLE (id INT PRIMARY KEY);
       INSERT INTO @ids SELECT TOP (@lote) id FROM RegistroAsistencia WHERE estado <> 'activo' AND hora_ingreso < DATEADD(DAY, -@d, GETDATE()) ORDER BY id;
       ${t.almuerzos ? 'DELETE FROM AlmuerzosTurno WHERE asistencia_id IN (SELECT id FROM @ids);' : ''}
+      ${t.cambios ? 'DELETE FROM CambiosUbicacion WHERE asistencia_id IN (SELECT id FROM @ids);' : ''}
       DELETE FROM HistorialUbicaciones WHERE asistencia_id IN (SELECT id FROM @ids);
       UPDATE UbicacionesEnVivo SET asistencia_id = NULL WHERE asistencia_id IN (SELECT id FROM @ids);
       DELETE FROM RegistroAsistencia WHERE id IN (SELECT id FROM @ids);

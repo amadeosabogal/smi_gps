@@ -28,6 +28,7 @@
     "migrate-almuerzo": "node service/migrate-almuerzo.mjs",
     "migrate-autorizaciones": "node service/migrate-autorizaciones.mjs",
     "migrate-recordatorios": "node service/migrate-recordatorios.mjs",
+    "migrate-cambios-ubicacion": "node service/migrate-cambios-ubicacion.mjs",
     "migrate-calendario": "node service/migrate-calendario.mjs",
     "limpiar-pruebas": "node service/limpiar-pruebas.mjs",
     "migrate-dni": "node service/migrate-dni.mjs",
